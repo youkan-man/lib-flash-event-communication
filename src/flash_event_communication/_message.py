@@ -1,21 +1,31 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from inspect import isfunction
-from typing import Any, Callable, Generic, Iterator, TypeVar
+from collections.abc import Callable, Iterator, Mapping
+from dataclasses import dataclass, field
+from inspect import iscoroutinefunction, isfunction
+from types import MappingProxyType
+from typing import Any, Generic, TypeVar, cast
 
-T = TypeVar("T", covariant=True)
+T_co = TypeVar("T_co", covariant=True)
 F = TypeVar("F", bound=Callable[..., Any])
 
 
 @dataclass(frozen=True, slots=True)
-class Message(Generic[T]):
+class Message(Generic[T_co]):
     """An immutable envelope. The payload is passed by reference."""
 
     topic: str
     sender: str
-    payload: T
+    payload: T_co
     target: str | None = None
+    args: tuple[Any, ...] = ()
+    kwargs: Mapping[str, Any] = field(default_factory=dict, hash=False)
+
+    def __post_init__(self) -> None:
+        # Keep construction with Message(topic, sender, payload, target) equivalent.
+        if not self.args and self.payload is not None:
+            object.__setattr__(self, "args", (self.payload,))
+        object.__setattr__(self, "kwargs", MappingProxyType(dict(self.kwargs)))
 
 
 Handler = Callable[[Message[Any]], Any]
@@ -40,19 +50,40 @@ def check_label(value: str, kind: str) -> None:
         raise ValueError(f"{kind} cannot be blank")
 
 
-def on(topic: str) -> Callable[[F], F]:
-    """Register an instance method when its Communicator is initialized."""
+def on(topic: str, *, unpack: bool = False) -> Callable[[F], F]:
+    """Receive a Message, or the original call arguments with unpack=True."""
     check_label(topic, "topic")
 
     def decorate(method: F) -> F:
         if not isfunction(method):
             raise TypeError("@on requires an instance method")
-        topics = getattr(method, "__flash_topics__", ())
-        if topic not in topics:
-            setattr(method, "__flash_topics__", (*topics, topic))
-        return method
+        topics = getattr(method, "__flash_topics__", {})
+        method.__dict__["__flash_topics__"] = {**topics, topic: unpack}
+        return cast(F, method)
 
     return decorate
+
+
+def is_async_handler(handler: Callable[..., Any]) -> bool:
+    return iscoroutinefunction(handler) or iscoroutinefunction(type(handler).__call__)
+
+
+def bind_handler(handler: Callable[..., Any], unpack: bool) -> Handler:
+    """Adapt once at registration, without guessing a callable's signature."""
+    if not unpack:
+        return handler
+
+    if is_async_handler(handler):
+
+        async def invoke_async(message: Message[Any]) -> Any:
+            return await handler(*message.args, **message.kwargs)
+
+        return invoke_async
+
+    def invoke(message: Message[Any]) -> Any:
+        return handler(*message.args, **message.kwargs)
+
+    return invoke
 
 
 def listeners(instance: object) -> Iterator[tuple[str, Handler]]:
@@ -62,5 +93,8 @@ def listeners(instance: object) -> Iterator[tuple[str, Handler]]:
         attributes.update(vars(base))
     for method in attributes.values():
         if isfunction(method):
-            for topic in getattr(method, "__flash_topics__", ()):
-                yield topic, method.__get__(instance, type(instance))
+            for topic, unpack in getattr(method, "__flash_topics__", {}).items():
+                yield (
+                    topic,
+                    bind_handler(method.__get__(instance, type(instance)), unpack),
+                )

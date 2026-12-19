@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from threading import RLock
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any, Self
 from weakref import ref
 
 from ._message import ClosedError, Handler
@@ -11,9 +11,11 @@ from ._message import ClosedError, Handler
 if TYPE_CHECKING:
     from ._communicator import Communicator
 
+    _Member = Communicator[Any]
+
 
 @contextmanager
-def locked_bus(member: Communicator) -> Iterator[_Bus]:
+def locked_bus(member: _Member) -> Iterator[_Bus]:
     """Lock the current group, retrying if a move won the race."""
     while True:
         bus = member._connected_bus()
@@ -26,7 +28,7 @@ def locked_bus(member: Communicator) -> Iterator[_Bus]:
 class Subscription:
     """A subscription follows its owner through name and host changes."""
 
-    def __init__(self, member: Communicator, topic: str, token: object) -> None:
+    def __init__(self, member: _Member, topic: str, token: object) -> None:
         self._member = ref(member)
         self._topic = topic
         self._token = token
@@ -41,7 +43,7 @@ class Subscription:
         except ClosedError:
             pass  # Closing the member already removed all its subscriptions.
 
-    def __enter__(self) -> Subscription:
+    def __enter__(self) -> Self:
         return self
 
     def __exit__(self, *exc: object) -> None:
@@ -51,16 +53,16 @@ class Subscription:
 class _Bus:
     """Group indexes. Callers hold the group lock, never while running handlers."""
 
-    def __init__(self, host: Communicator) -> None:
+    def __init__(self, host: _Member) -> None:
         self.lock = RLock()
         self.host = host
         # Identity keys also work for unhashable participants and survive renames.
-        self._members: dict[int, Communicator] = {}
-        self._addresses: dict[str, Communicator] = {}
-        self._routes: dict[str, dict[int, Communicator]] = {}
+        self._members: dict[int, _Member] = {}
+        self._addresses: dict[str, _Member] = {}
+        self._routes: dict[str, dict[int, _Member]] = {}
 
     def _check_addresses(
-        self, member: Communicator, name: str, aliases: tuple[str, ...]
+        self, member: _Member, name: str, aliases: tuple[str, ...]
     ) -> None:
         if name in aliases:
             raise ValueError(f"alias matches primary name: {name!r}")
@@ -70,7 +72,7 @@ class _Bus:
                 raise ValueError(f"duplicate name or alias: {address!r}")
 
     def set_addresses(
-        self, member: Communicator, name: str, aliases: tuple[str, ...]
+        self, member: _Member, name: str, aliases: tuple[str, ...]
     ) -> None:
         self._check_addresses(member, name, aliases)
         for old in (member.name, *member.aliases):
@@ -79,7 +81,7 @@ class _Bus:
         member._aliases = aliases
         self._addresses.update(dict.fromkeys((name, *aliases), member))
 
-    def attach(self, member: Communicator) -> None:
+    def attach(self, member: _Member) -> None:
         """Validate before leaving the previous group. Both groups must be locked."""
         self._check_addresses(member, member.name, member.aliases)
         if member._bus is not None:
@@ -90,13 +92,13 @@ class _Bus:
             self._routes.setdefault(topic, {})[id(member)] = member
         member._bus = self
 
-    def _unroute(self, member: Communicator, topic: str) -> None:
+    def _unroute(self, member: _Member, topic: str) -> None:
         recipients = self._routes[topic]
         del recipients[id(member)]
         if not recipients:
             del self._routes[topic]
 
-    def _detach(self, member: Communicator) -> None:
+    def _detach(self, member: _Member) -> None:
         del self._members[id(member)]
         for address in (member.name, *member.aliases):
             del self._addresses[address]
@@ -104,7 +106,7 @@ class _Bus:
             self._unroute(member, topic)
 
     @staticmethod
-    def move(member: Communicator, host: Communicator | None) -> None:
+    def move(member: _Member, host: _Member | None) -> None:
         """Move one member atomically, leaving both groups untouched on conflict."""
         while True:
             source = member._connected_bus()
@@ -123,13 +125,13 @@ class _Bus:
                 target.attach(member)
                 return
 
-    def subscribe(self, member: Communicator, topic: str, handler: Handler) -> Subscription:
+    def subscribe(self, member: _Member, topic: str, handler: Handler) -> Subscription:
         token = object()
         member._flash_handlers.setdefault(topic, {})[token] = handler
         self._routes.setdefault(topic, {})[id(member)] = member
         return Subscription(member, topic, token)
 
-    def unsubscribe(self, member: Communicator, topic: str, token: object) -> None:
+    def unsubscribe(self, member: _Member, topic: str, token: object) -> None:
         handlers = member._flash_handlers.get(topic)
         if handlers is None:
             return
@@ -139,7 +141,7 @@ class _Bus:
             self._unroute(member, topic)
 
     def snapshot(
-        self, sender: Communicator, topic: str, target: str | None
+        self, sender: _Member, topic: str, target: str | None
     ) -> list[tuple[str, Handler]]:
         if target is not None:
             member = self._addresses.get(target)
@@ -154,7 +156,7 @@ class _Bus:
             for fn in member._flash_handlers[topic].values()
         ]
 
-    def close(self, member: Communicator) -> None:
+    def close(self, member: _Member) -> None:
         if member is self.host:
             for participant in self._members.values():
                 participant._bus = None

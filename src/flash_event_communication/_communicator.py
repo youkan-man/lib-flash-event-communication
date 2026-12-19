@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import inspect
-from collections.abc import Iterable
-from typing import Any, Self
+from collections.abc import Callable, Iterable
+from typing import Any, Generic, Literal, Self, TypeVar, overload
 from uuid import uuid4
 
 from ._bus import Subscription, _Bus, locked_bus
@@ -12,12 +12,16 @@ from ._message import (
     Handler,
     Message,
     NoHandlerError,
+    bind_handler,
     check_label,
+    is_async_handler,
     listeners,
 )
 
 _Recipients = list[tuple[str, Handler]]
 _Delivery = tuple[Message[Any], _Recipients]
+_Topic = TypeVar("_Topic", bound=str)
+_MISSING = object()
 
 
 def _alias_names(aliases: Iterable[str]) -> tuple[str, ...]:
@@ -48,16 +52,14 @@ async def _acall(handler: Handler, message: Message[Any]) -> Any:
 
 def _notify(message: Message[Any], handlers: _Recipients) -> int:
     for name, handler in handlers:
-        if inspect.iscoroutinefunction(handler) or inspect.iscoroutinefunction(
-            getattr(handler, "__call__", None)
-        ):
+        if is_async_handler(handler):
             raise TypeError(f"async handler on {name!r}, use apublish() or asend()")
 
     errors = []
     for name, handler in handlers:
         try:
             _call(handler, message)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - report every failure in the group
             exc.add_note(f"topic={message.topic!r}, recipient={name!r}")
             errors.append(exc)
     if errors:
@@ -70,7 +72,7 @@ async def _anotify(message: Message[Any], handlers: _Recipients) -> int:
     for name, handler in handlers:
         try:
             await _acall(handler, message)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - report every failure in the group
             exc.add_note(f"topic={message.topic!r}, recipient={name!r}")
             errors.append(exc)
     if errors:
@@ -78,13 +80,13 @@ async def _anotify(message: Message[Any], handlers: _Recipients) -> int:
     return len(handlers)
 
 
-class Communicator:
-    """Start independently, or join a group at construction or via connect()."""
+class Communicator(Generic[_Topic]):
+    """Use Communicator[Literal[...]] to type the topics sent by this participant."""
 
     def __init__(
         self,
         *,
-        host: Communicator | None = None,
+        host: Communicator[Any] | None = None,
         name: str | None = None,
         aliases: Iterable[str] = (),
     ) -> None:
@@ -106,19 +108,19 @@ class Communicator:
                 bus.attach(self)
 
     @property
-    def host(self) -> Communicator | None:
+    def host(self) -> Communicator[Any] | None:
         """The group's host, or None when this instance hosts its own group."""
         with locked_bus(self) as bus:
             return None if bus.host is self else bus.host
 
     @host.setter
-    def host(self, host: Communicator | None) -> None:
+    def host(self, host: Communicator[Any] | None) -> None:
         if host is None:
             self.disconnect()
         else:
             self.connect(host)
 
-    def connect(self, host: Communicator) -> None:
+    def connect(self, host: Communicator[Any]) -> None:
         """Join the given participant's group, keeping addresses and subscriptions."""
         if not isinstance(host, Communicator):
             raise TypeError("host must be a Communicator")
@@ -175,62 +177,121 @@ class Communicator:
             raise ClosedError(f"{self.name!r} is closed")
         return bus
 
-    def subscribe(self, topic: str, handler: Handler) -> Subscription:
-        """Add a runtime handler, independently removable via the returned handle."""
+    @overload
+    def subscribe(
+        self, topic: str, handler: Handler, *, unpack: Literal[False] = False
+    ) -> Subscription: ...
+
+    @overload
+    def subscribe(
+        self, topic: str, handler: Callable[..., Any], *, unpack: bool
+    ) -> Subscription: ...
+
+    def subscribe(
+        self, topic: str, handler: Callable[..., Any], *, unpack: bool = False
+    ) -> Subscription:
+        """Subscribe to the envelope or receive the original arguments with unpack=True."""
         check_label(topic, "topic")
         if not callable(handler):
             raise TypeError("handler must be callable")
+        bound = bind_handler(handler, unpack)
         with locked_bus(self) as bus:
-            return bus.subscribe(self, topic, handler)
+            return bus.subscribe(self, topic, bound)
 
-    def _delivery(self, topic: str, payload: Any, target: str | None) -> _Delivery:
+    def _delivery(
+        self,
+        topic: str,
+        target: str | None,
+        payload: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
+    ) -> _Delivery:
         check_label(topic, "topic")
+        if payload is _MISSING:
+            payload = None
+        else:
+            args = (payload, *args)
         with locked_bus(self) as bus:
             handlers = bus.snapshot(self, topic, target)
-            message = Message(topic, self.name, payload, target)
+            message = Message(topic, self.name, payload, target, args, kwargs)
         if target is not None and not handlers:
             raise NoHandlerError(f"no handler for {topic!r} on {target!r}")
         return message, handlers
 
     def _request(
-        self, topic: str, payload: Any, target: str | None
+        self,
+        topic: str,
+        target: str | None,
+        payload: Any,
+        args: tuple[Any, ...],
+        kwargs: dict[str, Any],
     ) -> tuple[Handler, Message[Any]]:
         if target is not None:
             check_label(target, "target")
-        message, handlers = self._delivery(topic, payload, target)
+        message, handlers = self._delivery(topic, target, payload, args, kwargs)
         if not handlers:
             raise NoHandlerError(f"no handler for {topic!r}")
         if len(handlers) != 1:
             raise AmbiguousHandlerError(f"{len(handlers)} handlers for {topic!r}")
         return handlers[0][1], message
 
-    def publish(self, topic: str, payload: Any = None) -> int:
+    def publish(
+        self, topic: _Topic, payload: Any = _MISSING, *args: Any, **kwargs: Any
+    ) -> int:
         """Notify other subscribers and return the number of handlers called."""
-        return _notify(*self._delivery(topic, payload, None))
+        return _notify(*self._delivery(topic, None, payload, args, kwargs))
 
-    async def apublish(self, topic: str, payload: Any = None) -> int:
+    async def apublish(
+        self, topic: _Topic, payload: Any = _MISSING, *args: Any, **kwargs: Any
+    ) -> int:
         """Like publish, also awaiting async handlers in delivery order."""
-        return await _anotify(*self._delivery(topic, payload, None))
+        return await _anotify(*self._delivery(topic, None, payload, args, kwargs))
 
-    def send(self, target: str, topic: str, payload: Any = None) -> int:
+    def send(
+        self,
+        target: str,
+        topic: _Topic,
+        payload: Any = _MISSING,
+        *args: Any,
+        **kwargs: Any,
+    ) -> int:
         """Notify matching handlers by primary name or alias."""
         check_label(target, "target")
-        return _notify(*self._delivery(topic, payload, target))
+        return _notify(*self._delivery(topic, target, payload, args, kwargs))
 
-    async def asend(self, target: str, topic: str, payload: Any = None) -> int:
+    async def asend(
+        self,
+        target: str,
+        topic: _Topic,
+        payload: Any = _MISSING,
+        *args: Any,
+        **kwargs: Any,
+    ) -> int:
         """Like send, also awaiting async handlers."""
         check_label(target, "target")
-        return await _anotify(*self._delivery(topic, payload, target))
+        return await _anotify(*self._delivery(topic, target, payload, args, kwargs))
 
-    def request(self, topic: str, payload: Any = None, *, target: str | None = None) -> Any:
+    def request(
+        self,
+        topic: _Topic,
+        payload: Any = _MISSING,
+        *args: Any,
+        target: str | None = None,
+        **kwargs: Any,
+    ) -> Any:
         """Call one handler, optionally selecting its owner by name or alias."""
-        return _call(*self._request(topic, payload, target))
+        return _call(*self._request(topic, target, payload, args, kwargs))
 
     async def arequest(
-        self, topic: str, payload: Any = None, *, target: str | None = None
+        self,
+        topic: _Topic,
+        payload: Any = _MISSING,
+        *args: Any,
+        target: str | None = None,
+        **kwargs: Any,
     ) -> Any:
         """Like request, also awaiting an async response."""
-        return await _acall(*self._request(topic, payload, target))
+        return await _acall(*self._request(topic, target, payload, args, kwargs))
 
     def close(self) -> None:
         """Disconnect this participant. Closing the host closes the entire group."""

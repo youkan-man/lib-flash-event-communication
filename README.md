@@ -26,6 +26,75 @@ with Communicator() as host:
     assert host.request("temperature.read") == 23.5
 ```
 
+## 送信するメッセージ名を補完する
+
+送信側の `Communicator[...]` に `typing.Literal` でメッセージ名を指定します。たとえば下の `panel.send("desk", "")` の第2引数で、Pyright は `"lamp.set"` と `"lamp.get"` を候補に出します。
+
+```python
+from typing import Literal
+
+from flash_event_communication import Communicator, on
+
+Commands = Literal["lamp.set", "lamp.get"]
+
+
+class Panel(Communicator[Commands]):
+    pass
+
+
+class Lamp(Communicator):
+    brightness = 0
+
+    @on("lamp.set", unpack=True)
+    def set_level(self, level: int, offset: int, *, limit: int = 100) -> None:
+        self.brightness = min(level + offset, limit)
+
+    @on("lamp.get", unpack=True)
+    def get_level(self) -> int:
+        return self.brightness
+
+
+with Panel() as panel:
+    lamp = Lamp()
+    lamp.name = "desk"
+    lamp.connect(panel)
+
+    panel.send("desk", "lamp.set", 70, 15, limit=80)
+    assert panel.request("lamp.get", target="desk") == 80
+```
+
+- 継承クラスを作らず `panel = Communicator[Commands]()` と書いても同じ補完が使えます。接続先で同じ型を指定する必要はありません。
+- `send` と `asend` は第2引数、`publish`、`apublish`、`request`、`arequest` は第1引数が補完対象です。
+- `Literal` は送信するメッセージ名の静的な型指定です。受信するトピックは別に登録できます。引数の型や個数は受信メソッドの呼び出し時に決まります。型指定を省略した `Communicator()` でも従来どおり使えます。
+
+## 位置引数とキーワード引数を受け取る
+
+上の `@on("lamp.set", unpack=True)` では、受信メソッドに `70, 15, limit=80` がそのまま渡ります。実行時の登録でも `obj.subscribe("lamp.set", handler, unpack=True)` と指定できます。
+
+送信者や宛先も参照したい場合は、既定の受け取り方で `Message` を使います。
+
+```python
+from flash_event_communication import Communicator, Message, on
+
+
+class Recorder(Communicator):
+    @on("lamp.set")
+    def record(self, message: Message[int]) -> None:
+        assert message.args == (70, 15)
+        assert message.kwargs == {"limit": 80}
+        assert message.payload == 70
+        assert message.target == "desk"
+
+
+with Communicator() as panel:
+    recorder = Recorder()
+    recorder.name = "desk"
+    recorder.connect(panel)
+    panel.send("desk", "lamp.set", 70, 15, limit=80)
+```
+
+`payload` は先頭の位置引数です。従来の `payload=70` も `70` を1つ渡すのと同じです。位置引数がなければ `message.payload` は `None`、`message.args` は `()` です。明示的に `None` を1つ渡すと `message.args` は `(None,)` になります。`topic` と `payload`、宛先を指定するメソッドの `target` は送信 API が使う引数名です。
+
 ## 宛先とエイリアスを後から設定する
 
 受信側の `name` が正式な宛先です。`aliases` に別名をいくつでも指定できます。送信側は `send` の第1引数、または `request` の `target=` に、正式名か別名を1つ指定します。`@on` には受け取りたいトピック名を指定します。
@@ -118,14 +187,14 @@ with Display() as panel:
 
 | 同期 | 非同期 | 配信先 | 戻り値 |
 | --- | --- | --- | --- |
-| `publish(topic, payload)` | `await apublish(...)` | 自分以外でトピックが一致する全購読者 | 実行したハンドラー数。該当なしなら 0 |
-| `send(target, topic, payload)` | `await asend(...)` | 正式名か別名で指定した参加者の全該当ハンドラー | 実行したハンドラー数 |
-| `request(topic, payload, target=...)` | `await arequest(...)` | トピックと任意の宛先に一致する 1 件 | ハンドラーの戻り値 |
+| `publish(topic, *args, **kwargs)` | `await apublish(...)` | 自分以外でトピックが一致する全購読者 | 実行したハンドラー数。該当なしなら 0 |
+| `send(target, topic, *args, **kwargs)` | `await asend(...)` | 正式名か別名で指定した参加者の全該当ハンドラー | 実行したハンドラー数 |
+| `request(topic, *args, target=..., **kwargs)` | `await arequest(...)` | トピックと任意の宛先に一致する 1 件 | ハンドラーの戻り値 |
 
 - ペイロードは省略すると `None` になります。トピック名と宛先は大文字・小文字を区別して完全一致で照合します。
 - `request` で宛先を省略すると、自分以外から応答者を探します。候補が複数なら、どのハンドラーも実行せずに `AmbiguousHandlerError` を送出します。センサーが複数なら `panel.request("temperature.read", target="room")` のように指定できます。
 - `send` と `request` の該当先が 0 件なら `NoHandlerError` になります。応答値が `None` の場合と区別できます。
-- `Message[T]` は `topic`、`sender`、`payload`、`target` を持ちます。`sender` は常に送信元の正式名です。`target` には送信時に指定した正式名または別名がそのまま入り、宛先を省略すると `None` になります。各フィールドは読み取り専用です。ペイロードは参照を共有するので、複数の受信先で書き換える場合は各自でコピーしてください。
+- `Message[T]` は `topic`、`sender`、`payload`、`target`、`args`、`kwargs` を持ちます。`sender` は常に送信元の正式名です。`target` には送信時に指定した正式名または別名がそのまま入り、宛先を省略すると `None` になります。各フィールドは読み取り専用です。引数の値は参照を共有するので、複数の受信先で書き換える場合は各自でコピーしてください。
 
 ## 送信元だけに別のメッセージを返す
 
@@ -208,4 +277,11 @@ asyncio.run(main())
 ```sh
 python -m pip install -e .
 python -m unittest -v
+```
+
+メッセージ名の静的な型チェックは、開発環境に Pyright または mypy をインストールして実行できます。テストには誤った名前を検出できなくなった場合のチェックも含みます。
+
+```sh
+pyright src tests/typing_topics.py
+mypy --strict src tests/typing_topics.py
 ```
