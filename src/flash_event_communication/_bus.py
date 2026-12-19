@@ -37,22 +37,49 @@ class _Bus:
     def __init__(self) -> None:
         self._lock = RLock()
         self._members: dict[str, Communicator] = {}
+        # Only directed delivery needs alias resolution. Routes use primary names.
+        self._aliases: dict[str, str] = {}
         self._routes: dict[str, dict[str, dict[object, Handler]]] = {}
 
     def _check(self, member: Communicator) -> None:
         if self._members.get(member.name) is not member:
             raise ClosedError(f"{member.name!r} is closed")
 
+    def _check_available(self, address: str) -> None:
+        if address in self._members or address in self._aliases:
+            raise ValueError(f"duplicate name or alias: {address!r}")
+
     def join(self, member: Communicator, host: Communicator | None) -> None:
         initial = list(listeners(member))
         with self._lock:
             if host is not None:
                 self._check(host)
-            if member.name in self._members:
-                raise ValueError(f"duplicate name: {member.name!r}")
+            self._check_available(member.name)
+            for alias in member.aliases:
+                if alias == member.name:
+                    raise ValueError(f"alias matches primary name: {alias!r}")
+                self._check_available(alias)
             self._members[member.name] = member
+            self._aliases.update(dict.fromkeys(member.aliases, member.name))
             for topic, handler in initial:
                 self.subscribe(member, topic, handler)
+
+    def add_alias(self, member: Communicator, alias: str) -> None:
+        with self._lock:
+            self._check(member)
+            if self._aliases.get(alias) == member.name:
+                return
+            self._check_available(alias)
+            self._aliases[alias] = member.name
+            member._aliases = (*member.aliases, alias)
+
+    def remove_alias(self, member: Communicator, alias: str) -> None:
+        with self._lock:
+            self._check(member)
+            if self._aliases.get(alias) != member.name:
+                return
+            del self._aliases[alias]
+            member._aliases = tuple(item for item in member.aliases if item != alias)
 
     def subscribe(self, member: Communicator, topic: str, handler: Handler) -> Subscription:
         with self._lock:
@@ -81,7 +108,8 @@ class _Bus:
             self._check(sender)
             recipients = self._routes.get(topic, {})
             if target is not None:
-                return [(target, fn) for fn in recipients.get(target, {}).values()]
+                name = self._aliases.get(target, target)
+                return [(name, fn) for fn in recipients.get(name, {}).values()]
             return [
                 (name, fn)
                 for name, handlers in recipients.items()
@@ -97,10 +125,13 @@ class _Bus:
                 for participant in self._members.values():
                     participant._bus = None
                 self._members.clear()
+                self._aliases.clear()
                 self._routes.clear()
             else:
                 member._bus = None
                 del self._members[member.name]
+                for alias in member.aliases:
+                    del self._aliases[alias]
                 for topic, recipients in list(self._routes.items()):
                     recipients.pop(member.name, None)
                     if not recipients:

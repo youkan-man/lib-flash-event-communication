@@ -36,6 +36,18 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
         self.worker.subscribe("sync", lambda msg: 7)
         self.assertEqual(await self.host.arequest("sync"), 7)
 
+    async def test_aliases_for_async_requests_and_directed_replies(self):
+        worker = Worker(host=self.host, name="second", aliases=["helper", "計算係"])
+        self.assertEqual(await self.host.arequest("double", 21, target="計算係"), 42)
+        inbox = []
+        self.host.subscribe("reply", inbox.append)
+        self.assertEqual(await self.host.asend("helper", "echo", "ok"), 1)
+        self.assertEqual(inbox, [Message("reply", "second", "ok", "app")])
+        worker.remove_alias("helper")
+        with self.assertRaises(NoHandlerError):
+            await self.host.asend("helper", "echo", "late")
+        self.assertEqual(await self.host.apublish("double", 4), 2)
+
     async def test_async_request_requires_exactly_one_handler(self):
         other = Worker(host=self.host)
         with self.assertRaises(AmbiguousHandlerError):

@@ -6,6 +6,43 @@ Python のオブジェクト同士が、相手のクラスやインスタンス�
 python -m pip install "git+https://github.com/youkan-man/lib-flash-event-communication.git"
 ```
 
+## 宛先とエイリアスを設定する
+
+受信側の `name` が正式な宛先です。`aliases` に別名をいくつでも指定できます。送信側は `send` の第1引数、または `request` の `target=` に、正式名か別名を1つ指定します。`@on` には受け取りたいトピック名を指定します。
+
+```python
+from flash_event_communication import Communicator, Message, on
+
+
+class Lamp(Communicator):
+    power = False
+
+    @on("power.set")
+    def set_power(self, message: Message[bool]) -> None:
+        self.power = message.payload
+
+    @on("power.get")
+    def get_power(self, message: Message[None]) -> bool:
+        return self.power
+
+
+with Communicator(name="controller") as controller:
+    lamp = Lamp(host=controller, name="lamp-01", aliases=["desk", "机の照明"])
+
+    controller.send("desk", "power.set", True)
+    assert controller.request("power.get", target="机の照明") is True
+    assert controller.request("power.get", target="lamp-01") is True
+
+    lamp.add_alias("worklight")
+    lamp.remove_alias("desk")
+    assert lamp.aliases == ("机の照明", "worklight")
+```
+
+- ホスト自身にも `aliases` を設定できます。`name` を省略して自動生成した場合も、別名を宛先に使えます。
+- 同じホスト内で他の参加者の正式名や別名と重なる場合、または自分の正式名を別名にした場合は `ValueError` になります。同じ参加者に同じ別名を複数回指定しても登録は1回です。
+- `remove_alias` で外した別名や `close()` で離脱した参加者の宛先は、別の参加者に割り当てられます。別名の数は一斉通知の配信数や問い合わせの候補数に影響しません。
+- `asend` と `arequest` でも同じ宛先が使えます。
+
 ## 温度を通知し、必要なときに現在値を問い合わせる
 
 `Communicator` を継承し、受信するメソッドに `@on` を付けます。`host` を省略したオブジェクトがホストになります。この例では表示器がホストを兼ねます。
@@ -15,9 +52,9 @@ from flash_event_communication import Communicator, Message, on
 
 
 class Sensor(Communicator):
-    def __init__(self, host: Communicator, name: str):
+    def __init__(self, host: Communicator, name: str, *, aliases=()):
         self.latest: float | None = None
-        super().__init__(host=host, name=name)
+        super().__init__(host=host, name=name, aliases=aliases)
 
     def measure(self, value: float) -> None:
         self.latest = value
@@ -35,7 +72,7 @@ class Display(Communicator):
 
 
 with Display(name="panel") as panel:
-    sensor = Sensor(host=panel, name="room")
+    sensor = Sensor(host=panel, name="room", aliases=["室温計", "room-sensor"])
     logger = Communicator(host=panel)
     history = []
     logger.subscribe("temperature.changed", lambda m: history.append(m.payload))
@@ -52,13 +89,13 @@ with Display(name="panel") as panel:
 | 同期 | 非同期 | 配信先 | 戻り値 |
 | --- | --- | --- | --- |
 | `publish(topic, payload)` | `await apublish(...)` | 自分以外でトピックが一致する全購読者 | 実行したハンドラー数。該当なしなら 0 |
-| `send(target, topic, payload)` | `await asend(...)` | 指定した名前の参加者にある全該当ハンドラー | 実行したハンドラー数 |
+| `send(target, topic, payload)` | `await asend(...)` | 正式名か別名で指定した参加者の全該当ハンドラー | 実行したハンドラー数 |
 | `request(topic, payload, target=...)` | `await arequest(...)` | トピックと任意の宛先に一致する 1 件 | ハンドラーの戻り値 |
 
 - ペイロードは省略すると `None` になります。トピック名と宛先は大文字・小文字を区別して完全一致で照合します。
 - `request` で宛先を省略すると、自分以外から応答者を探します。候補が複数なら、どのハンドラーも実行せずに `AmbiguousHandlerError` を送出します。センサーが複数なら `panel.request("temperature.read", target="room")` のように指定できます。
 - `send` と `request` の該当先が 0 件なら `NoHandlerError` になります。応答値が `None` の場合と区別できます。
-- `Message[T]` は `topic`、`sender`、`payload`、`target` を持ちます。`sender` と `target` は参加者の名前で、宛先を省略した場合の `target` は `None` です。メッセージの各フィールドは読み取り専用です。ペイロードは参照を共有するので、複数の受信先で書き換える場合は各自でコピーしてください。
+- `Message[T]` は `topic`、`sender`、`payload`、`target` を持ちます。`sender` は常に送信元の正式名です。`target` には送信時に指定した正式名または別名がそのまま入り、宛先を省略すると `None` になります。各フィールドは読み取り専用です。ペイロードは参照を共有するので、複数の受信先で書き換える場合は各自でコピーしてください。
 
 ## 送信元だけに別のメッセージを返す
 
@@ -112,7 +149,7 @@ asyncio.run(main())
 
 - 通信範囲は同じプロセスの同じホスト内です。参加者を `host=` に渡しても、その参加者と同じグループに入ります。別のホストで作ったグループには届きません。
 - `name` の省略時は名前を自動生成します。グループ内で同じ名前を二重に登録すると `ValueError` になります。
-- 独自の初期化処理がある場合、受信に必要な状態を用意してから `super().__init__(host=..., name=...)` を呼びます。継承した受信メソッドを上書きするときは、新しいメソッドに必要な `@on` を付けます。
+- 独自の初期化処理がある場合、受信に必要な状態を用意してから `super().__init__(host=..., name=..., aliases=...)` を呼びます。継承した受信メソッドを上書きするときは、新しいメソッドに必要な `@on` を付けます。
 - `handle = obj.subscribe(topic, handler)` で実行時にも購読できます。`handle.unsubscribe()` または `with` の終了で、その購読だけを解除できます。
 - ホストは参加者を保持します。個別に離脱するには `obj.close()` を呼びます。ホストの `close()` または `with` の終了で、全員の購読と接続を解除します。終了後の通信には `ClosedError` が発生します。
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from collections.abc import Iterable
 from typing import Any, Self
 from uuid import uuid4
 
@@ -16,6 +17,16 @@ from ._message import (
 
 _Recipients = list[tuple[str, Handler]]
 _Delivery = tuple[Message[Any], _Recipients]
+
+
+def _alias_names(aliases: Iterable[str]) -> tuple[str, ...]:
+    if isinstance(aliases, str):
+        aliases = (aliases,)
+    names: dict[str, None] = {}
+    for alias in aliases:
+        check_label(alias, "alias")
+        names[alias] = None
+    return tuple(names)
 
 
 def _call(handler: Handler, message: Message[Any]) -> Any:
@@ -70,7 +81,11 @@ class Communicator:
     """Base class for a participant. Omitting host creates a new, isolated group."""
 
     def __init__(
-        self, *, host: Communicator | None = None, name: str | None = None
+        self,
+        *,
+        host: Communicator | None = None,
+        name: str | None = None,
+        aliases: Iterable[str] = (),
     ) -> None:
         if host is not None and not isinstance(host, Communicator):
             raise TypeError("host must be a Communicator")
@@ -78,6 +93,7 @@ class Communicator:
             name = uuid4().hex
         check_label(name, "name")
         self._name = name
+        self._aliases = _alias_names(aliases)
         self._is_host = host is None
         bus = _Bus() if host is None else host._connected_bus()
         self._bus: _Bus | None = bus
@@ -85,8 +101,23 @@ class Communicator:
 
     @property
     def name(self) -> str:
-        """Unique address within this host's group."""
+        """Primary address, also used as the sender of outgoing messages."""
         return self._name
+
+    @property
+    def aliases(self) -> tuple[str, ...]:
+        """Additional addresses in registration order."""
+        return self._aliases
+
+    def add_alias(self, alias: str) -> None:
+        """Register another address without duplicating any subscription."""
+        check_label(alias, "alias")
+        self._connected_bus().add_alias(self, alias)
+
+    def remove_alias(self, alias: str) -> None:
+        """Release this participant's alias, if present."""
+        check_label(alias, "alias")
+        self._connected_bus().remove_alias(self, alias)
 
     @property
     def closed(self) -> bool:
@@ -133,7 +164,7 @@ class Communicator:
         return await _anotify(*self._delivery(topic, payload, None))
 
     def send(self, target: str, topic: str, payload: Any = None) -> int:
-        """Notify all matching handlers at one address."""
+        """Notify matching handlers by primary name or alias."""
         check_label(target, "target")
         return _notify(*self._delivery(topic, payload, target))
 
@@ -143,7 +174,7 @@ class Communicator:
         return await _anotify(*self._delivery(topic, payload, target))
 
     def request(self, topic: str, payload: Any = None, *, target: str | None = None) -> Any:
-        """Require exactly one matching handler and return its result."""
+        """Call one handler, optionally selecting its owner by name or alias."""
         return _call(*self._request(topic, payload, target))
 
     async def arequest(
