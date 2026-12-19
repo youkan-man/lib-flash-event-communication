@@ -11,6 +11,7 @@ from ._message import (
     ClosedError,
     Handler,
     Message,
+    Name,
     NoHandlerError,
     bind_handler,
     check_label,
@@ -18,16 +19,16 @@ from ._message import (
     listeners,
 )
 
-_Recipients = list[tuple[str, Handler]]
+_Recipients = list[tuple[Name, Handler]]
 _Delivery = tuple[Message[Any], _Recipients]
-_Topic = TypeVar("_Topic", bound=str)
+_Topic = TypeVar("_Topic", bound=Name)
 _MISSING = object()
 
 
-def _alias_names(aliases: Iterable[str]) -> tuple[str, ...]:
-    if isinstance(aliases, str):
+def _alias_names(aliases: Name | Iterable[Name]) -> tuple[Name, ...]:
+    if isinstance(aliases, (str, bytes)):
         aliases = (aliases,)
-    names: dict[str, None] = {}
+    names: dict[Name, None] = {}
     for alias in aliases:
         check_label(alias, "alias")
         names[alias] = None
@@ -87,8 +88,8 @@ class Communicator(Generic[_Topic]):
         self,
         *,
         host: Communicator[Any] | None = None,
-        name: str | None = None,
-        aliases: Iterable[str] = (),
+        name: Name | None = None,
+        aliases: Name | Iterable[Name] = (),
     ) -> None:
         if host is not None and not isinstance(host, Communicator):
             raise TypeError("host must be a Communicator")
@@ -97,7 +98,7 @@ class Communicator(Generic[_Topic]):
         check_label(name, "name")
         self._name = name
         self._aliases = _alias_names(aliases)
-        self._flash_handlers: dict[str, dict[object, Handler]] = {}
+        self._flash_handlers: dict[Name, dict[object, Handler]] = {}
         for topic, handler in listeners(self):
             self._flash_handlers.setdefault(topic, {})[object()] = handler
         self._bus: _Bus | None = None
@@ -131,35 +132,35 @@ class Communicator(Generic[_Topic]):
         _Bus.move(self, None)
 
     @property
-    def name(self) -> str:
+    def name(self) -> Name:
         """Primary address, also used as the sender of outgoing messages."""
         return self._name
 
     @name.setter
-    def name(self, name: str) -> None:
+    def name(self, name: Name) -> None:
         check_label(name, "name")
         with locked_bus(self) as bus:
             bus.set_addresses(self, name, self.aliases)
 
     @property
-    def aliases(self) -> tuple[str, ...]:
+    def aliases(self) -> tuple[Name, ...]:
         """Additional addresses in registration order."""
         return self._aliases
 
     @aliases.setter
-    def aliases(self, aliases: Iterable[str]) -> None:
+    def aliases(self, aliases: Name | Iterable[Name]) -> None:
         names = _alias_names(aliases)
         with locked_bus(self) as bus:
             bus.set_addresses(self, self.name, names)
 
-    def add_alias(self, alias: str) -> None:
+    def add_alias(self, alias: Name) -> None:
         """Register another address without duplicating any subscription."""
         check_label(alias, "alias")
         with locked_bus(self) as bus:
             if alias not in self.aliases:
                 bus.set_addresses(self, self.name, (*self.aliases, alias))
 
-    def remove_alias(self, alias: str) -> None:
+    def remove_alias(self, alias: Name) -> None:
         """Release this participant's alias, if present."""
         check_label(alias, "alias")
         with locked_bus(self) as bus:
@@ -179,16 +180,16 @@ class Communicator(Generic[_Topic]):
 
     @overload
     def subscribe(
-        self, topic: str, handler: Handler, *, unpack: Literal[False] = False
+        self, topic: Name, handler: Handler, *, unpack: Literal[False] = False
     ) -> Subscription: ...
 
     @overload
     def subscribe(
-        self, topic: str, handler: Callable[..., Any], *, unpack: bool
+        self, topic: Name, handler: Callable[..., Any], *, unpack: bool
     ) -> Subscription: ...
 
     def subscribe(
-        self, topic: str, handler: Callable[..., Any], *, unpack: bool = False
+        self, topic: Name, handler: Callable[..., Any], *, unpack: bool = False
     ) -> Subscription:
         """Subscribe to the envelope or receive the original arguments with unpack=True."""
         check_label(topic, "topic")
@@ -200,8 +201,8 @@ class Communicator(Generic[_Topic]):
 
     def _delivery(
         self,
-        topic: str,
-        target: str | None,
+        topic: Name,
+        target: Name | None,
         payload: Any,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
@@ -220,8 +221,8 @@ class Communicator(Generic[_Topic]):
 
     def _request(
         self,
-        topic: str,
-        target: str | None,
+        topic: Name,
+        target: Name | None,
         payload: Any,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
@@ -249,7 +250,7 @@ class Communicator(Generic[_Topic]):
 
     def send(
         self,
-        target: str,
+        target: Name,
         topic: _Topic,
         payload: Any = _MISSING,
         *args: Any,
@@ -261,7 +262,7 @@ class Communicator(Generic[_Topic]):
 
     async def asend(
         self,
-        target: str,
+        target: Name,
         topic: _Topic,
         payload: Any = _MISSING,
         *args: Any,
@@ -276,7 +277,7 @@ class Communicator(Generic[_Topic]):
         topic: _Topic,
         payload: Any = _MISSING,
         *args: Any,
-        target: str | None = None,
+        target: Name | None = None,
         **kwargs: Any,
     ) -> Any:
         """Call one handler, optionally selecting its owner by name or alias."""
@@ -287,7 +288,7 @@ class Communicator(Generic[_Topic]):
         topic: _Topic,
         payload: Any = _MISSING,
         *args: Any,
-        target: str | None = None,
+        target: Name | None = None,
         **kwargs: Any,
     ) -> Any:
         """Like request, also awaiting an async response."""

@@ -4,8 +4,9 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from inspect import iscoroutinefunction, isfunction
 from types import MappingProxyType
-from typing import Any, Generic, TypeVar, cast
+from typing import Any, Generic, TypeAlias, TypeVar, cast
 
+Name: TypeAlias = str | bytes
 T_co = TypeVar("T_co", covariant=True)
 F = TypeVar("F", bound=Callable[..., Any])
 
@@ -14,10 +15,10 @@ F = TypeVar("F", bound=Callable[..., Any])
 class Message(Generic[T_co]):
     """An immutable envelope. The payload is passed by reference."""
 
-    topic: str
-    sender: str
+    topic: Name
+    sender: Name
     payload: T_co
-    target: str | None = None
+    target: Name | None = None
     args: tuple[Any, ...] = ()
     kwargs: Mapping[str, Any] = field(default_factory=dict, hash=False)
 
@@ -43,14 +44,19 @@ class ClosedError(RuntimeError):
     """The participant or its host has been closed."""
 
 
-def check_label(value: str, kind: str) -> None:
-    if not isinstance(value, str):
-        raise TypeError(f"{kind} must be a string")
-    if not value.strip():
-        raise ValueError(f"{kind} cannot be blank")
+def check_label(value: Name, kind: str) -> None:
+    if isinstance(value, bytes):
+        # Binary identifiers can consist entirely of whitespace or control bytes.
+        if not value:
+            raise ValueError(f"{kind} cannot be empty")
+    elif isinstance(value, str):
+        if not value.strip():
+            raise ValueError(f"{kind} cannot be blank")
+    else:
+        raise TypeError(f"{kind} must be str or bytes")
 
 
-def on(topic: str, *, unpack: bool = False) -> Callable[[F], F]:
+def on(topic: Name, *, unpack: bool = False) -> Callable[[F], F]:
     """Receive a Message, or the original call arguments with unpack=True."""
     check_label(topic, "topic")
 
@@ -86,7 +92,7 @@ def bind_handler(handler: Callable[..., Any], unpack: bool) -> Handler:
     return invoke
 
 
-def listeners(instance: object) -> Iterator[tuple[str, Handler]]:
+def listeners(instance: object) -> Iterator[tuple[Name, Handler]]:
     # Resolve overrides in Python's MRO without evaluating unrelated properties.
     attributes: dict[str, Any] = {}
     for base in reversed(type(instance).__mro__):

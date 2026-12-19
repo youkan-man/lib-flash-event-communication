@@ -67,6 +67,39 @@ with Panel() as panel:
 - `send` と `asend` は第2引数、`publish`、`apublish`、`request`、`arequest` は第1引数が補完対象です。
 - `Literal` は送信するメッセージ名の静的な型指定です。受信するトピックは別に登録できます。引数の型や個数は受信メソッドの呼び出し時に決まります。型指定を省略した `Communicator()` でも従来どおり使えます。
 
+## バイト列を名前に使う
+
+正式名、別名、宛先、メッセージ名には `str` と `bytes` の両方が使えます。型注釈には `from flash_event_communication import Name` で `Name`（`str | bytes`）を使えます。
+
+```python
+from typing import Literal
+
+from flash_event_communication import Communicator, on
+
+Commands = Literal[b"\x01", b"\x02", "status"]
+
+
+class Meter(Communicator):
+    @on(b"\x01", unpack=True)
+    def read(self, channel: int) -> int:
+        return channel * 10
+
+
+with Communicator[Commands]() as client:
+    meter = Meter()
+    meter.name = b"\x00\xff"
+    meter.aliases = ["meter", b"\x10"]
+    meter.connect(client)
+
+    assert client.request(b"\x01", 3, target=b"\x00\xff") == 30
+    assert client.request(b"\x01", 3, target=b"\x10") == 30
+    assert client.request(b"\x01", 3, target="meter") == 30
+```
+
+- `"read"` と `b"read"` は別の名前です。`Message.topic`、`sender`、`target` には送信時の型と値がそのまま入ります。
+- バイト列は1バイト以上なら、ゼロや空白、UTF-8で表せない値も使えます。空の `b""` は指定できません。`aliases=b"abc"` は別名1件として登録されます。
+- Pyright では `b""` の引用符内でバイト列の候補が出ます。バイト列だけを許可し、値を限定しない場合は `Communicator[bytes]()` を使えます。
+
 ## 位置引数とキーワード引数を受け取る
 
 上の `@on("lamp.set", unpack=True)` では、受信メソッドに `70, 15, limit=80` がそのまま渡ります。実行時の登録でも `obj.subscribe("lamp.set", handler, unpack=True)` と指定できます。

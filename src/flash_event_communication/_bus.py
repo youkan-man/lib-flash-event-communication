@@ -6,7 +6,7 @@ from threading import RLock
 from typing import TYPE_CHECKING, Any, Self
 from weakref import ref
 
-from ._message import ClosedError, Handler
+from ._message import ClosedError, Handler, Name
 
 if TYPE_CHECKING:
     from ._communicator import Communicator
@@ -28,7 +28,7 @@ def locked_bus(member: _Member) -> Iterator[_Bus]:
 class Subscription:
     """A subscription follows its owner through name and host changes."""
 
-    def __init__(self, member: _Member, topic: str, token: object) -> None:
+    def __init__(self, member: _Member, topic: Name, token: object) -> None:
         self._member = ref(member)
         self._topic = topic
         self._token = token
@@ -58,11 +58,11 @@ class _Bus:
         self.host = host
         # Identity keys also work for unhashable participants and survive renames.
         self._members: dict[int, _Member] = {}
-        self._addresses: dict[str, _Member] = {}
-        self._routes: dict[str, dict[int, _Member]] = {}
+        self._addresses: dict[Name, _Member] = {}
+        self._routes: dict[Name, dict[int, _Member]] = {}
 
     def _check_addresses(
-        self, member: _Member, name: str, aliases: tuple[str, ...]
+        self, member: _Member, name: Name, aliases: tuple[Name, ...]
     ) -> None:
         if name in aliases:
             raise ValueError(f"alias matches primary name: {name!r}")
@@ -72,7 +72,7 @@ class _Bus:
                 raise ValueError(f"duplicate name or alias: {address!r}")
 
     def set_addresses(
-        self, member: _Member, name: str, aliases: tuple[str, ...]
+        self, member: _Member, name: Name, aliases: tuple[Name, ...]
     ) -> None:
         self._check_addresses(member, name, aliases)
         for old in (member.name, *member.aliases):
@@ -92,7 +92,7 @@ class _Bus:
             self._routes.setdefault(topic, {})[id(member)] = member
         member._bus = self
 
-    def _unroute(self, member: _Member, topic: str) -> None:
+    def _unroute(self, member: _Member, topic: Name) -> None:
         recipients = self._routes[topic]
         del recipients[id(member)]
         if not recipients:
@@ -125,13 +125,13 @@ class _Bus:
                 target.attach(member)
                 return
 
-    def subscribe(self, member: _Member, topic: str, handler: Handler) -> Subscription:
+    def subscribe(self, member: _Member, topic: Name, handler: Handler) -> Subscription:
         token = object()
         member._flash_handlers.setdefault(topic, {})[token] = handler
         self._routes.setdefault(topic, {})[id(member)] = member
         return Subscription(member, topic, token)
 
-    def unsubscribe(self, member: _Member, topic: str, token: object) -> None:
+    def unsubscribe(self, member: _Member, topic: Name, token: object) -> None:
         handlers = member._flash_handlers.get(topic)
         if handlers is None:
             return
@@ -141,8 +141,8 @@ class _Bus:
             self._unroute(member, topic)
 
     def snapshot(
-        self, sender: _Member, topic: str, target: str | None
-    ) -> list[tuple[str, Handler]]:
+        self, sender: _Member, topic: Name, target: Name | None
+    ) -> list[tuple[Name, Handler]]:
         if target is not None:
             member = self._addresses.get(target)
             if member is None:

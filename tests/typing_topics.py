@@ -30,3 +30,19 @@ async def check_topics() -> None:
     await client.apublish("typo")  # type: ignore[arg-type]
     await panel.asend("desk", "typo")  # type: ignore[arg-type]
     await client.arequest("typo")  # type: ignore[arg-type]
+
+
+async def check_binary_topics() -> None:
+    controller = Communicator[Literal[b"\x01", b"\xff", "status"]]()
+    receiver = Communicator[bytes](name=b"\x00", aliases=b"\x10\x20")
+    receiver.aliases = ["dev", b"\x10"]
+    receiver.connect(controller)
+    assert_type(controller.send(b"\x10", b"\x01", 1), int)
+    assert_type(controller.publish("status"), int)
+    controller.request(b"\xff", target="dev")
+    assert_type(await controller.asend(b"\x00", b"\xff"), int)
+    assert_type(await controller.apublish(b"\x01"), int)
+    await controller.arequest("status", target=b"\x10")
+    controller.send("dev", b"status")  # type: ignore[arg-type]
+    controller.publish("\x01")  # type: ignore[arg-type]
+    receiver.publish("text")  # type: ignore[arg-type]
