@@ -1,0 +1,20 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "lib-flash-event-communication"
+version = "0.1.0"
+description = "Host-scoped messaging for loosely coupled Python objects"
+readme = "README.md"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/youkan-man/lib-flash-event-communication"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+flash_event_communication = ["py.typed"]
