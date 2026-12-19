@@ -5,7 +5,7 @@ from collections.abc import Iterable
 from typing import Any, Self
 from uuid import uuid4
 
-from ._bus import Subscription, _Bus
+from ._bus import Subscription, _Bus, locked_bus
 from ._message import (
     AmbiguousHandlerError,
     ClosedError,
@@ -13,6 +13,7 @@ from ._message import (
     Message,
     NoHandlerError,
     check_label,
+    listeners,
 )
 
 _Recipients = list[tuple[str, Handler]]
@@ -78,7 +79,7 @@ async def _anotify(message: Message[Any], handlers: _Recipients) -> int:
 
 
 class Communicator:
-    """Base class for a participant. Omitting host creates a new, isolated group."""
+    """Start independently, or join a group at construction or via connect()."""
 
     def __init__(
         self,
@@ -94,30 +95,75 @@ class Communicator:
         check_label(name, "name")
         self._name = name
         self._aliases = _alias_names(aliases)
-        self._is_host = host is None
-        bus = _Bus() if host is None else host._connected_bus()
-        self._bus: _Bus | None = bus
-        bus.join(self, host)
+        self._flash_handlers: dict[str, dict[object, Handler]] = {}
+        for topic, handler in listeners(self):
+            self._flash_handlers.setdefault(topic, {})[object()] = handler
+        self._bus: _Bus | None = None
+        if host is None:
+            _Bus(self).attach(self)
+        else:
+            with locked_bus(host) as bus:
+                bus.attach(self)
+
+    @property
+    def host(self) -> Communicator | None:
+        """The group's host, or None when this instance hosts its own group."""
+        with locked_bus(self) as bus:
+            return None if bus.host is self else bus.host
+
+    @host.setter
+    def host(self, host: Communicator | None) -> None:
+        if host is None:
+            self.disconnect()
+        else:
+            self.connect(host)
+
+    def connect(self, host: Communicator) -> None:
+        """Join the given participant's group, keeping addresses and subscriptions."""
+        if not isinstance(host, Communicator):
+            raise TypeError("host must be a Communicator")
+        _Bus.move(self, host)
+
+    def disconnect(self) -> None:
+        """Return to a standalone group, ready to connect again."""
+        _Bus.move(self, None)
 
     @property
     def name(self) -> str:
         """Primary address, also used as the sender of outgoing messages."""
         return self._name
 
+    @name.setter
+    def name(self, name: str) -> None:
+        check_label(name, "name")
+        with locked_bus(self) as bus:
+            bus.set_addresses(self, name, self.aliases)
+
     @property
     def aliases(self) -> tuple[str, ...]:
         """Additional addresses in registration order."""
         return self._aliases
 
+    @aliases.setter
+    def aliases(self, aliases: Iterable[str]) -> None:
+        names = _alias_names(aliases)
+        with locked_bus(self) as bus:
+            bus.set_addresses(self, self.name, names)
+
     def add_alias(self, alias: str) -> None:
         """Register another address without duplicating any subscription."""
         check_label(alias, "alias")
-        self._connected_bus().add_alias(self, alias)
+        with locked_bus(self) as bus:
+            if alias not in self.aliases:
+                bus.set_addresses(self, self.name, (*self.aliases, alias))
 
     def remove_alias(self, alias: str) -> None:
         """Release this participant's alias, if present."""
         check_label(alias, "alias")
-        self._connected_bus().remove_alias(self, alias)
+        with locked_bus(self) as bus:
+            if alias in self.aliases:
+                remaining = tuple(item for item in self.aliases if item != alias)
+                bus.set_addresses(self, self.name, remaining)
 
     @property
     def closed(self) -> bool:
@@ -134,14 +180,17 @@ class Communicator:
         check_label(topic, "topic")
         if not callable(handler):
             raise TypeError("handler must be callable")
-        return self._connected_bus().subscribe(self, topic, handler)
+        with locked_bus(self) as bus:
+            return bus.subscribe(self, topic, handler)
 
     def _delivery(self, topic: str, payload: Any, target: str | None) -> _Delivery:
         check_label(topic, "topic")
-        handlers = self._connected_bus().snapshot(self, topic, target)
+        with locked_bus(self) as bus:
+            handlers = bus.snapshot(self, topic, target)
+            message = Message(topic, self.name, payload, target)
         if target is not None and not handlers:
             raise NoHandlerError(f"no handler for {topic!r} on {target!r}")
-        return Message(topic, self.name, payload, target), handlers
+        return message, handlers
 
     def _request(
         self, topic: str, payload: Any, target: str | None
@@ -185,9 +234,11 @@ class Communicator:
 
     def close(self) -> None:
         """Disconnect this participant. Closing the host closes the entire group."""
-        bus = self._bus
-        if bus is not None:
-            bus.close(self)
+        try:
+            with locked_bus(self) as bus:
+                bus.close(self)
+        except ClosedError:
+            pass
 
     def __enter__(self) -> Self:
         self._connected_bus()
