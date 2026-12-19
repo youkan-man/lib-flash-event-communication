@@ -26,6 +26,37 @@ with Communicator() as host:
     assert host.request("temperature.read") == 23.5
 ```
 
+## 子クラスで受信処理をオーバーライドする
+
+親クラスで `@on` を付けたメソッドは、子クラスで同名のメソッドを定義するだけで処理を差し替えられます。親のメッセージ名と `unpack` の設定を引き継ぐので、引数の受け取り方は親に合わせます。
+
+```python
+from flash_event_communication import Communicator, on
+
+
+class Sensor(Communicator):
+    @on("read", unpack=True)
+    @on(b"\x01", unpack=True)
+    def read(self, channel: int) -> int:
+        return channel
+
+
+class ScaledSensor(Sensor):
+    def read(self, channel: int) -> int:
+        return channel * 10
+
+
+with Communicator() as host:
+    sensor = ScaledSensor()
+    sensor.connect(host)
+    assert host.request("read", 3) == 30
+    assert host.request(b"\x01", 3) == 30
+```
+
+- 配信時に呼ばれるのは子のメソッドだけです。親の処理も利用する場合は、子のメソッド内で `super().read(channel)` を呼びます。
+- 子の同名メソッドに `@on` を付けると、そのメソッドの受信設定をすべて置き換えます。たとえば `@on("read", unpack=True)` だけを付けると、上の例の `b"\x01"` は受信しなくなります。
+- 別のメソッド名で同じトピックを登録すると、両方が受信します。その場合、`request` は応答者を1件に絞れないため `AmbiguousHandlerError` になります。
+
 ## 送信するメッセージ名を補完する
 
 送信側の `Communicator[...]` に `typing.Literal` でメッセージ名を指定します。たとえば下の `panel.send("desk", "")` の第2引数で、Pyright は `"lamp.set"` と `"lamp.get"` を候補に出します。
@@ -293,7 +324,7 @@ asyncio.run(main())
 接続先で宛先が重複した場合、接続先・正式名・別名は変更されません。他の参加者を抱えるホストを別グループへ移す場合は、先に参加者を移動または切断してください。
 
 - 通信範囲は同じプロセスの同じホスト内です。`connect()` に参加者を渡すと、その参加者と同じグループに入ります。`obj.host` はグループのホストを返し、自分自身がホストのときは `None` を返します。
-- 独自の `__init__` がある場合は `super().__init__()` を呼びます。ホストや宛先をコンストラクターで受け取る必要はありません。継承した受信メソッドを上書きするときは、新しいメソッドに必要な `@on` を付けます。
+- 独自の `__init__` がある場合は `super().__init__()` を呼びます。ホストや宛先をコンストラクターで受け取る必要はありません。
 - `handle = obj.subscribe(topic, handler)` は接続前から使えます。接続先や正式名を変えた後も `handle.unsubscribe()` または `with` の終了で、その購読だけを解除できます。
 - ホストは参加者を保持します。ホストの `close()` または `with` の終了で、その時点で接続中の全員の購読と接続を終了します。終了後の通信には `ClosedError` が発生します。
 

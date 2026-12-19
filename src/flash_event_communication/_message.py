@@ -3,7 +3,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from inspect import iscoroutinefunction, isfunction
-from types import MappingProxyType
+from types import FunctionType, MappingProxyType
 from typing import Any, Generic, TypeAlias, TypeVar, cast
 
 Name: TypeAlias = str | bytes
@@ -57,7 +57,7 @@ def check_label(value: Name, kind: str) -> None:
 
 
 def on(topic: Name, *, unpack: bool = False) -> Callable[[F], F]:
-    """Receive a Message, or the original call arguments with unpack=True."""
+    """Receive a Message or unpacked arguments. Undecorated overrides inherit this binding."""
     check_label(topic, "topic")
 
     def decorate(method: F) -> F:
@@ -93,14 +93,21 @@ def bind_handler(handler: Callable[..., Any], unpack: bool) -> Handler:
 
 
 def listeners(instance: object) -> Iterator[tuple[Name, Handler]]:
-    # Resolve overrides in Python's MRO without evaluating unrelated properties.
-    attributes: dict[str, Any] = {}
+    # Resolve the implementation and the nearest explicit @on declarations
+    # separately. Read class dictionaries so properties are never evaluated.
+    bindings: dict[str, tuple[FunctionType, dict[Name, bool]]] = {}
     for base in reversed(type(instance).__mro__):
-        attributes.update(vars(base))
-    for method in attributes.values():
-        if isfunction(method):
-            for topic, unpack in getattr(method, "__flash_topics__", {}).items():
-                yield (
-                    topic,
-                    bind_handler(method.__get__(instance, type(instance)), unpack),
-                )
+        for name, method in vars(base).items():
+            if not isfunction(method):
+                bindings.pop(name, None)
+                continue
+            topics = getattr(method, "__flash_topics__", None)
+            if topics is None and name in bindings:
+                topics = bindings[name][1]
+            if topics:
+                bindings[name] = method, topics
+
+    for method, topics in bindings.values():
+        bound = method.__get__(instance, type(instance))
+        for topic, unpack in topics.items():
+            yield topic, bind_handler(bound, unpack)

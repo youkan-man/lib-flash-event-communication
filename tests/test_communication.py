@@ -176,7 +176,7 @@ class CommunicationTests(unittest.TestCase):
                 raise AssertionError("property must not run at registration")
 
             def record(self, message):
-                raise AssertionError("overridden method must not receive")
+                self.samples.append(message.payload * 2)
 
             @on("start")
             @on("start")
@@ -184,8 +184,9 @@ class CommunicationTests(unittest.TestCase):
             def run(self, message):
                 return message.topic
 
-        Derived(host=self.host)
-        self.assertEqual(self.host.publish("temperature.sample", 1), 0)
+        child = Derived(host=self.host)
+        self.assertEqual(self.host.publish("temperature.sample", 1), 1)
+        self.assertEqual(child.samples, [2])
         self.assertEqual(self.host.request("start"), "start")
         self.assertEqual(self.host.request("resume"), "resume")
 
