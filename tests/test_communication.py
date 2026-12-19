@@ -5,7 +5,6 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
 
 from flash_event_communication import (
-    AmbiguousHandlerError,
     ClosedError,
     Communicator,
     Message,
@@ -84,17 +83,18 @@ class CommunicationTests(unittest.TestCase):
         with self.assertRaises(FrozenInstanceError):
             message.topic = "changed"
 
-    def test_request_selects_exactly_one_handler_before_calling(self):
+    def test_request_calls_only_the_first_matching_handler(self):
         left = Thermometer(self.host, "left", 21.2)
         self.assertEqual(self.host.request("temperature.get"), 21.2)
         Thermometer(self.host, "right", 23.1)
-        with self.assertRaises(AmbiguousHandlerError):
-            self.host.request("temperature.poll")
-        self.assertEqual(self.host.samples, [])
+        self.assertIsNone(self.host.request("temperature.poll"))
+        self.assertEqual(self.host.samples, [
+            Message("temperature.sample", "left", 21.2, "host"),
+        ])
+        self.assertEqual(self.host.request_all("temperature.get"), [21.2, 23.1])
         self.assertEqual(self.host.request("temperature.get", target="right"), 23.1)
         with left.subscribe("temperature.get", self.fail):
-            with self.assertRaises(AmbiguousHandlerError):
-                self.host.request("temperature.get", target="left")
+            self.assertEqual(self.host.request("temperature.get", target="left"), 21.2)
         self.assertEqual(self.host.request("temperature.get", target="left"), 21.2)
 
     def test_missing_recipients_do_not_fall_back_to_broadcast(self):
@@ -193,8 +193,10 @@ class CommunicationTests(unittest.TestCase):
     def test_duplicate_and_invalid_names_or_topics(self):
         with self.assertRaises(TypeError):
             Communicator(host=object())
-        with self.assertRaises(ValueError):
-            Communicator(host=self.host, name="host")
+        other = Dashboard(host=self.host, name="host")
+        self.assertEqual(self.host.send("host", "temperature.sample", 7), 2)
+        self.assertEqual(self.host.samples, other.samples)
+        other.close()
         with self.assertRaises(ValueError):
             Communicator(host=self.host, name=" ")
         with self.assertRaises(ValueError):

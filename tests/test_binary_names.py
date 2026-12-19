@@ -65,14 +65,15 @@ class BinaryNameTests(unittest.TestCase):
             with self.assertRaises(NoHandlerError):
                 client.request(b"read", target=b"\xff\x00")
 
-    def test_collision_and_reassignment_across_hosts(self):
+    def test_shared_binary_address_and_reassignment_across_hosts(self):
         with Communicator() as first, Communicator(name=b"reserved") as second:
             device = Device(host=first, name="meter", aliases=[b"reserved"])
-            with self.assertRaises(ValueError):
-                Communicator(host=first, name=b"reserved")
-            with self.assertRaises(ValueError):
-                device.connect(second)
-            self.assertEqual(first.request(b"read", target=b"reserved"), b"read")
+            peer = Device(host=first, name=b"reserved")
+            self.assertEqual(first.send(b"reserved", b"read"), 2)
+            device.connect(second)
+            self.assertEqual(first.request_all(b"read", target=b"reserved"), [b"read"])
+            self.assertEqual(second.request(b"read", target=b"reserved"), b"read")
+            peer.close()
             device.name = b"meter"
             device.aliases = ["meter"]
             device.connect(second)

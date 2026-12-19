@@ -1,7 +1,6 @@
 import unittest
 
 from flash_event_communication import (
-    AmbiguousHandlerError,
     Communicator,
     Message,
     NoHandlerError,
@@ -80,8 +79,12 @@ class OverrideTests(unittest.TestCase):
                 calls.append("observer")
 
         Child(host=self.host, name="child")
-        with self.assertRaises(AmbiguousHandlerError):
-            self.host.request("read")
+        self.assertIsNone(self.host.request("read"))
+        self.assertEqual(calls, ["override"])
+        calls.clear()
+        self.assertEqual(self.host.request_all("read", target="child"), [None, None])
+        self.assertEqual(calls, ["override", "observer"])
+        calls.clear()
         self.assertEqual(self.host.send("child", "read"), 2)
         self.assertEqual(calls, ["override", "observer"])
 

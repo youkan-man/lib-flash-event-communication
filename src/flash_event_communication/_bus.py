@@ -58,56 +58,56 @@ class _Bus:
         self.host = host
         # Identity keys also work for unhashable participants and survive renames.
         self._members: dict[int, _Member] = {}
-        self._addresses: dict[Name, _Member] = {}
+        self._addresses: dict[Name, dict[int, _Member]] = {}
         self._routes: dict[Name, dict[int, _Member]] = {}
 
-    def _check_addresses(
-        self, member: _Member, name: Name, aliases: tuple[Name, ...]
+    @staticmethod
+    def _unregister(
+        index: dict[Name, dict[int, _Member]], key: Name, member: _Member
     ) -> None:
-        if name in aliases:
-            raise ValueError(f"alias matches primary name: {name!r}")
-        for address in (name, *aliases):
-            owner = self._addresses.get(address)
-            if owner is not None and owner is not member:
-                raise ValueError(f"duplicate name or alias: {address!r}")
+        recipients = index[key]
+        del recipients[id(member)]
+        if not recipients:
+            del index[key]
 
     def set_addresses(
         self, member: _Member, name: Name, aliases: tuple[Name, ...]
     ) -> None:
-        self._check_addresses(member, name, aliases)
-        for old in (member.name, *member.aliases):
-            del self._addresses[old]
+        if name in aliases:
+            raise ValueError(f"alias matches primary name: {name!r}")
+        # Updating unrelated aliases must not change who answers first.
+        previous = {member.name, *member.aliases}
+        current = {name, *aliases}
+        for address in previous - current:
+            self._unregister(self._addresses, address, member)
+        for address in current - previous:
+            self._addresses.setdefault(address, {})[id(member)] = member
         member._name = name
         member._aliases = aliases
-        self._addresses.update(dict.fromkeys((name, *aliases), member))
 
     def attach(self, member: _Member) -> None:
-        """Validate before leaving the previous group. Both groups must be locked."""
-        self._check_addresses(member, member.name, member.aliases)
+        """Attach once per address and topic. Both groups must be locked."""
+        if member.name in member.aliases:
+            raise ValueError(f"alias matches primary name: {member.name!r}")
         if member._bus is not None:
             member._bus._detach(member)
         self._members[id(member)] = member
-        self._addresses.update(dict.fromkeys((member.name, *member.aliases), member))
+        for address in (member.name, *member.aliases):
+            self._addresses.setdefault(address, {})[id(member)] = member
         for topic in member._flash_handlers:
             self._routes.setdefault(topic, {})[id(member)] = member
         member._bus = self
 
-    def _unroute(self, member: _Member, topic: Name) -> None:
-        recipients = self._routes[topic]
-        del recipients[id(member)]
-        if not recipients:
-            del self._routes[topic]
-
     def _detach(self, member: _Member) -> None:
         del self._members[id(member)]
         for address in (member.name, *member.aliases):
-            del self._addresses[address]
+            self._unregister(self._addresses, address, member)
         for topic in member._flash_handlers:
-            self._unroute(member, topic)
+            self._unregister(self._routes, topic, member)
 
     @staticmethod
     def move(member: _Member, host: _Member | None) -> None:
-        """Move one member atomically, leaving both groups untouched on conflict."""
+        """Move one member atomically between groups."""
         while True:
             source = member._connected_bus()
             target = _Bus(member) if host is None else host._connected_bus()
@@ -138,23 +138,27 @@ class _Bus:
         handlers.pop(token, None)
         if not handlers:
             del member._flash_handlers[topic]
-            self._unroute(member, topic)
+            self._unregister(self._routes, topic, member)
 
     def snapshot(
-        self, sender: _Member, topic: Name, target: Name | None
+        self, sender: _Member, topic: Name, target: Name | None, *, first_only: bool
     ) -> list[tuple[Name, Handler]]:
-        if target is not None:
-            member = self._addresses.get(target)
-            if member is None:
-                return []
-            handlers = member._flash_handlers.get(topic, {})
-            return [(member.name, fn) for fn in handlers.values()]
-        return [
-            (member.name, fn)
-            for member in self._routes.get(topic, {}).values()
-            if member is not sender
-            for fn in member._flash_handlers[topic].values()
-        ]
+        # A directed lookup uses address registration order. An untargeted lookup
+        # uses topic subscription order and excludes the sender.
+        members = (
+            self._routes.get(topic) if target is None else self._addresses.get(target)
+        )
+        if not members:
+            return []
+        handlers: list[tuple[Name, Handler]] = []
+        for member in members.values():
+            if target is None and member is sender:
+                continue
+            for handler in member._flash_handlers.get(topic, {}).values():
+                handlers.append((member.name, handler))
+                if first_only:
+                    return handlers
+        return handlers
 
     def close(self, member: _Member) -> None:
         if member is self.host:

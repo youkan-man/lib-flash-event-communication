@@ -8,7 +8,7 @@ python -m pip install "git+https://github.com/youkan-man/lib-flash-event-communi
 
 ## 作成してから接続する
 
-まず引数なしでオブジェクトを作り、通信を始めるときに `connect(host)` を呼びます。名前やエイリアスを決めていなくても、同じホストでトピックに応答する相手が1つなら、そのまま問い合わせできます。
+まず引数なしでオブジェクトを作り、通信を始めるときに `connect(host)` を呼びます。名前やエイリアスを決めていなくても、同じホスト内でトピックを指定して問い合わせできます。
 
 ```python
 from flash_event_communication import Communicator, on
@@ -25,6 +25,38 @@ with Communicator() as host:
     sensor.connect(host)
     assert host.request("temperature.read") == 23.5
 ```
+
+## 1つの宛先で複数の相手に送る
+
+`target` は1つの正式名またはエイリアスです。複数の参加者が同じ宛先を使用できます。下の例では2台のセンサーに共通のエイリアス `"room"` を設定しています。
+
+```python
+from flash_event_communication import Communicator, on
+
+
+class Sensor(Communicator):
+    @on("read", unpack=True)
+    def read(self) -> str:
+        return str(self.name)
+
+
+with Communicator() as host:
+    left = Sensor()
+    right = Sensor()
+    left.name = "left"
+    right.name = "right"
+    for sensor in (left, right):
+        sensor.add_alias("room")
+        sensor.connect(host)
+
+    assert host.send("room", "read") == 2
+    assert host.request("read", target="room") == "left"
+    assert host.request_all("read", target="room") == ["left", "right"]
+    assert host.request_all("read", target="right") == ["right"]
+    assert host.request_all("read", target="missing") == []
+```
+
+`send` は全員に配信します。`request` は最初に一致したハンドラーだけを呼び出します。`request_all` は一致したハンドラーを順に呼び出し、戻り値を1件ずつリストに格納します。非同期版はそれぞれ `asend`、`arequest`、`arequest_all` です。
 
 ## 子クラスで受信処理をオーバーライドする
 
@@ -55,7 +87,7 @@ with Communicator() as host:
 
 - 配信時に呼ばれるのは子のメソッドだけです。親の処理も利用する場合は、子のメソッド内で `super().read(channel)` を呼びます。
 - 子の同名メソッドに `@on` を付けると、そのメソッドの受信設定をすべて置き換えます。たとえば `@on("read", unpack=True)` だけを付けると、上の例の `b"\x01"` は受信しなくなります。
-- 別のメソッド名で同じトピックを登録すると、両方が受信します。その場合、`request` は応答者を1件に絞れないため `AmbiguousHandlerError` になります。
+- 別のメソッド名で同じトピックを登録すると、`send` と `request_all` では両方が受信します。`request` は最初のメソッドだけを実行します。
 
 ## 送信するメッセージ名を補完する
 
@@ -95,7 +127,7 @@ with Panel() as panel:
 ```
 
 - 継承クラスを作らず `panel = Communicator[Commands]()` と書いても同じ補完が使えます。接続先で同じ型を指定する必要はありません。
-- `send` と `asend` は第2引数、`publish`、`apublish`、`request`、`arequest` は第1引数が補完対象です。
+- `send` と `asend` は第2引数、`publish`、`apublish`、`request`、`arequest`、`request_all`、`arequest_all` は第1引数が補完対象です。
 - `Literal` は送信するメッセージ名の静的な型指定です。受信するトピックは別に登録できます。引数の型や個数は受信メソッドの呼び出し時に決まります。型指定を省略した `Communicator()` でも従来どおり使えます。
 
 ## バイト列を名前に使う
@@ -197,9 +229,9 @@ with Communicator() as controller:
 
 - `name` は省略すると自動生成されます。`name` と `aliases` は接続前でも接続後でも変更できます。ホスト自身にも設定できます。
 - `lamp.aliases = [...]` は別名の一覧を置き換えます。1件ずつ変更するには `add_alias` と `remove_alias` を使います。正式名を変えると旧名は解放されます。
-- 同じホスト内で他の参加者の正式名や別名と重なる場合、または自分の正式名を別名にした場合は `ValueError` になります。同じ参加者に同じ別名を複数回指定しても登録は1回です。
+- 同じホスト内で他の参加者と正式名や別名を共有できます。自分の正式名を自分の別名にも指定すると `ValueError` になります。同じ参加者に同じ別名を複数回指定しても登録は1回です。
 - `remove_alias` で外した別名や `close()` で離脱した参加者の宛先は、別の参加者に割り当てられます。別名の数は一斉通知の配信数や問い合わせの候補数に影響しません。
-- `asend` と `arequest` でも同じ宛先が使えます。
+- `asend`、`arequest`、`arequest_all` でも同じ宛先が使えます。
 - 作成時に設定が決まっていれば、従来どおり `Lamp(host=controller, name="lamp-01", aliases=["desk"])` と書くこともできます。各引数は個別に省略できます。
 
 ## 温度を通知し、必要なときに現在値を問い合わせる
@@ -253,16 +285,18 @@ with Display() as panel:
 | --- | --- | --- | --- |
 | `publish(topic, *args, **kwargs)` | `await apublish(...)` | 自分以外でトピックが一致する全購読者 | 実行したハンドラー数。該当なしなら 0 |
 | `send(target, topic, *args, **kwargs)` | `await asend(...)` | 正式名か別名で指定した参加者の全該当ハンドラー | 実行したハンドラー数 |
-| `request(topic, *args, target=..., **kwargs)` | `await arequest(...)` | トピックと任意の宛先に一致する 1 件 | ハンドラーの戻り値 |
+| `request(topic, *args, target=..., **kwargs)` | `await arequest(...)` | 最初に一致する 1 件 | ハンドラーの戻り値 |
+| `request_all(topic, *args, target=..., **kwargs)` | `await arequest_all(...)` | 一致する全ハンドラー | 配信順のリスト。該当なしなら `[]` |
 
 - ペイロードは省略すると `None` になります。トピック名と宛先は大文字・小文字を区別して完全一致で照合します。
-- `request` で宛先を省略すると、自分以外から応答者を探します。候補が複数なら、どのハンドラーも実行せずに `AmbiguousHandlerError` を送出します。センサーが複数なら `panel.request("temperature.read", target="room")` のように指定できます。
+- 宛先を指定すると、その宛先の登録順にトピックが一致する相手を探します。自分もその宛先を持つ場合は対象に含まれます。別名を外して再登録すると、その宛先の末尾に移ります。
+- `request` と `request_all` で宛先を省略すると、自分以外の参加者をトピックの購読順に探します。同じ参加者に複数のハンドラーがある場合は、その中での登録順になります。
 - `send` と `request` の該当先が 0 件なら `NoHandlerError` になります。応答値が `None` の場合と区別できます。
 - `Message[T]` は `topic`、`sender`、`payload`、`target`、`args`、`kwargs` を持ちます。`sender` は常に送信元の正式名です。`target` には送信時に指定した正式名または別名がそのまま入り、宛先を省略すると `None` になります。各フィールドは読み取り専用です。引数の値は参照を共有するので、複数の受信先で書き換える場合は各自でコピーしてください。
 
 ## 送信元だけに別のメッセージを返す
 
-ハンドラーの戻り値をその場で受け取る場合は `request` を使います。返答を独立したイベントとして扱う場合は `message.sender` を宛先にできます。
+ハンドラーの戻り値をその場で受け取る場合は `request` を使います。返答を独立したイベントとして扱う場合は `message.sender` を宛先にできます。返信はその正式名に一致する全員に届くので、個別に返信する場合は各参加者に固有の正式名を付け、共通の宛先にはエイリアスを使います。
 
 ```python
 from flash_event_communication import Communicator, Message, on
@@ -321,7 +355,7 @@ asyncio.run(main())
 | `sensor.disconnect()` または `sensor.host = None` | グループを離れて単独で動作。後で再接続できます。 |
 | `sensor.close()` | 購読と接続を終了。再接続はできません。 |
 
-接続先で宛先が重複した場合、接続先・正式名・別名は変更されません。他の参加者を抱えるホストを別グループへ移す場合は、先に参加者を移動または切断してください。
+接続先で既に使われている宛先を持つ参加者も、その宛先に加わります。他の参加者を抱えるホストを別グループへ移す場合は、先に参加者を移動または切断してください。
 
 - 通信範囲は同じプロセスの同じホスト内です。`connect()` に参加者を渡すと、その参加者と同じグループに入ります。`obj.host` はグループのホストを返し、自分自身がホストのときは `None` を返します。
 - 独自の `__init__` がある場合は `super().__init__()` を呼びます。ホストや宛先をコンストラクターで受け取る必要はありません。
@@ -332,7 +366,7 @@ asyncio.run(main())
 
 配信開始時に対象を確定します。処理中の購読・解除は次の配信から反映されます。ハンドラーは送信元のスレッドまたはタスクで動作し、実行中に別のメッセージを送れます。複数のスレッドから同時に送信する場合、ハンドラーが共有する状態の排他制御は利用側で行います。
 
-`publish` と `send` は受信処理の例外が発生しても残りの配信を続け、最後に `ExceptionGroup` で報告します。`request` では応答者の例外をそのまま呼び出し元に伝えます。非同期 API も同様で、タスクのキャンセルはそのまま伝播します。
+`publish`、`send`、`request_all` は受信処理の例外が発生しても残りの配信を続け、最後に `ExceptionGroup` で報告します。`request` は最初の応答者が例外を送出するとそのまま呼び出し元に伝え、次の応答者を呼び出しません。非同期 API も同様で、タスクのキャンセルはそのまま伝播します。
 
 ## 開発時のテスト
 

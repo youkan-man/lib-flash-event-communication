@@ -2,7 +2,6 @@ import asyncio
 import unittest
 
 from flash_event_communication import (
-    AmbiguousHandlerError,
     Communicator,
     Message,
     NoHandlerError,
@@ -48,10 +47,10 @@ class AsyncTests(unittest.IsolatedAsyncioTestCase):
             await self.host.asend("helper", "echo", "late")
         self.assertEqual(await self.host.apublish("double", 4), 2)
 
-    async def test_async_request_requires_exactly_one_handler(self):
+    async def test_async_request_selects_first_or_all_handlers(self):
         other = Worker(host=self.host)
-        with self.assertRaises(AmbiguousHandlerError):
-            await self.host.arequest("double", 5)
+        self.assertEqual(await self.host.arequest("double", 5), 10)
+        self.assertEqual(await self.host.arequest_all("double", 5), [10, 10])
         with self.assertRaises(NoHandlerError):
             await self.host.arequest("absent")
         with self.assertRaises(TypeError):

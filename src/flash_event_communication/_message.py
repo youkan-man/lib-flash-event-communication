@@ -37,14 +37,14 @@ class NoHandlerError(LookupError):
 
 
 class AmbiguousHandlerError(LookupError):
-    """More than one handler would answer a request."""
+    """Kept for compatibility. Requests now select the first matching handler."""
 
 
 class ClosedError(RuntimeError):
     """The participant or its host has been closed."""
 
 
-def check_label(value: Name, kind: str) -> None:
+def check_label(value: object, kind: str) -> None:
     if isinstance(value, bytes):
         # Binary identifiers can consist entirely of whitespace or control bytes.
         if not value:

@@ -1,7 +1,7 @@
 """Static contract. Run with mypy --strict or Pyright, including unused-ignore checks."""
 # pyright: reportUnnecessaryTypeIgnoreComment=true
 
-from typing import Literal, assert_type
+from typing import Any, Literal, assert_type
 
 from flash_event_communication import Communicator
 
@@ -22,6 +22,8 @@ async def check_topics() -> None:
     assert_type(await client.apublish("lamp.set", True), int)
     assert_type(await panel.asend("desk", "lamp.set", True), int)
     await client.arequest("lamp.get")
+    assert_type(client.request_all("lamp.get", target="room"), list[Any])
+    assert_type(await panel.arequest_all("lamp.get"), list[Any])
 
     # An unused ignore here means an invalid message name was silently accepted.
     panel.publish("typo")  # type: ignore[arg-type]
@@ -30,6 +32,9 @@ async def check_topics() -> None:
     await client.apublish("typo")  # type: ignore[arg-type]
     await panel.asend("desk", "typo")  # type: ignore[arg-type]
     await client.arequest("typo")  # type: ignore[arg-type]
+    client.request_all("typo")  # type: ignore[arg-type]
+    await panel.arequest_all("typo")  # type: ignore[arg-type]
+    panel.request_all("lamp.get", target=["a", "b"])  # type: ignore[arg-type]
 
 
 async def check_binary_topics() -> None:

@@ -7,7 +7,6 @@ from uuid import uuid4
 
 from ._bus import Subscription, _Bus, locked_bus
 from ._message import (
-    AmbiguousHandlerError,
     ClosedError,
     Handler,
     Message,
@@ -51,15 +50,20 @@ async def _acall(handler: Handler, message: Message[Any]) -> Any:
     return result
 
 
-def _notify(message: Message[Any], handlers: _Recipients) -> int:
+def _notify(
+    message: Message[Any], handlers: _Recipients, *, results: list[Any] | None = None
+) -> int:
     for name, handler in handlers:
         if is_async_handler(handler):
-            raise TypeError(f"async handler on {name!r}, use apublish() or asend()")
+            api = "arequest_all()" if results is not None else "apublish() or asend()"
+            raise TypeError(f"async handler on {name!r}, use {api}")
 
     errors = []
     for name, handler in handlers:
         try:
-            _call(handler, message)
+            value = _call(handler, message)
+            if results is not None:
+                results.append(value)
         except Exception as exc:  # noqa: BLE001 - report every failure in the group
             exc.add_note(f"topic={message.topic!r}, recipient={name!r}")
             errors.append(exc)
@@ -68,11 +72,15 @@ def _notify(message: Message[Any], handlers: _Recipients) -> int:
     return len(handlers)
 
 
-async def _anotify(message: Message[Any], handlers: _Recipients) -> int:
+async def _anotify(
+    message: Message[Any], handlers: _Recipients, *, results: list[Any] | None = None
+) -> int:
     errors = []
     for name, handler in handlers:
         try:
-            await _acall(handler, message)
+            value = await _acall(handler, message)
+            if results is not None:
+                results.append(value)
         except Exception as exc:  # noqa: BLE001 - report every failure in the group
             exc.add_note(f"topic={message.topic!r}, recipient={name!r}")
             errors.append(exc)
@@ -206,17 +214,23 @@ class Communicator(Generic[_Topic]):
         payload: Any,
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
+        *,
+        first_only: bool = False,
+        require_target: bool = False,
     ) -> _Delivery:
         check_label(topic, "topic")
+        if require_target or target is not None:
+            check_label(target, "target")
         if payload is _MISSING:
             payload = None
         else:
             args = (payload, *args)
         with locked_bus(self) as bus:
-            handlers = bus.snapshot(self, topic, target)
+            handlers = bus.snapshot(self, topic, target, first_only=first_only)
             message = Message(topic, self.name, payload, target, args, kwargs)
-        if target is not None and not handlers:
-            raise NoHandlerError(f"no handler for {topic!r} on {target!r}")
+        if not handlers and (first_only or require_target):
+            where = "" if target is None else f" on {target!r}"
+            raise NoHandlerError(f"no handler for {topic!r}{where}")
         return message, handlers
 
     def _request(
@@ -227,13 +241,9 @@ class Communicator(Generic[_Topic]):
         args: tuple[Any, ...],
         kwargs: dict[str, Any],
     ) -> tuple[Handler, Message[Any]]:
-        if target is not None:
-            check_label(target, "target")
-        message, handlers = self._delivery(topic, target, payload, args, kwargs)
-        if not handlers:
-            raise NoHandlerError(f"no handler for {topic!r}")
-        if len(handlers) != 1:
-            raise AmbiguousHandlerError(f"{len(handlers)} handlers for {topic!r}")
+        message, handlers = self._delivery(
+            topic, target, payload, args, kwargs, first_only=True
+        )
         return handlers[0][1], message
 
     def publish(
@@ -256,9 +266,11 @@ class Communicator(Generic[_Topic]):
         *args: Any,
         **kwargs: Any,
     ) -> int:
-        """Notify matching handlers by primary name or alias."""
-        check_label(target, "target")
-        return _notify(*self._delivery(topic, target, payload, args, kwargs))
+        """Notify every matching handler at one shared name or alias."""
+        delivery = self._delivery(
+            topic, target, payload, args, kwargs, require_target=True
+        )
+        return _notify(*delivery)
 
     async def asend(
         self,
@@ -269,8 +281,10 @@ class Communicator(Generic[_Topic]):
         **kwargs: Any,
     ) -> int:
         """Like send, also awaiting async handlers."""
-        check_label(target, "target")
-        return await _anotify(*self._delivery(topic, target, payload, args, kwargs))
+        delivery = self._delivery(
+            topic, target, payload, args, kwargs, require_target=True
+        )
+        return await _anotify(*delivery)
 
     def request(
         self,
@@ -280,7 +294,7 @@ class Communicator(Generic[_Topic]):
         target: Name | None = None,
         **kwargs: Any,
     ) -> Any:
-        """Call one handler, optionally selecting its owner by name or alias."""
+        """Call only the first matching handler and return its result."""
         return _call(*self._request(topic, target, payload, args, kwargs))
 
     async def arequest(
@@ -293,6 +307,34 @@ class Communicator(Generic[_Topic]):
     ) -> Any:
         """Like request, also awaiting an async response."""
         return await _acall(*self._request(topic, target, payload, args, kwargs))
+
+    def request_all(
+        self,
+        topic: _Topic,
+        payload: Any = _MISSING,
+        *args: Any,
+        target: Name | None = None,
+        **kwargs: Any,
+    ) -> list[Any]:
+        """Return all matching results in delivery order, or [] if none match."""
+        results: list[Any] = []
+        _notify(*self._delivery(topic, target, payload, args, kwargs), results=results)
+        return results
+
+    async def arequest_all(
+        self,
+        topic: _Topic,
+        payload: Any = _MISSING,
+        *args: Any,
+        target: Name | None = None,
+        **kwargs: Any,
+    ) -> list[Any]:
+        """Like request_all, also awaiting async handlers in delivery order."""
+        results: list[Any] = []
+        await _anotify(
+            *self._delivery(topic, target, payload, args, kwargs), results=results
+        )
+        return results
 
     def close(self) -> None:
         """Disconnect this participant. Closing the host closes the entire group."""

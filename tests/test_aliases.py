@@ -1,7 +1,6 @@
 import unittest
 
 from flash_event_communication import (
-    AmbiguousHandlerError,
     ClosedError,
     Communicator,
     Message,
@@ -40,14 +39,13 @@ class AliasTests(unittest.TestCase):
         self.peer.send("親", "pong", 1)
         self.assertEqual(replies[-1], Message("pong", "device", 1, "親"))
 
-    def test_no_duplicated_delivery_or_false_ambiguity(self):
+    def test_aliases_do_not_duplicate_subscription_results(self):
         self.assertEqual(self.host.publish("read"), 1)
         self.assertIsNone(self.host.request("read").target)
         self.assertEqual(self.peer.publish("read"), 0)
         self.assertEqual(self.peer.send("room", "read"), 1)
         Receiver(host=self.host, name="other", aliases=["outdoors"])
-        with self.assertRaises(AmbiguousHandlerError):
-            self.host.request("read")
+        self.assertEqual(len(self.host.request_all("read")), 2)
         self.assertEqual(self.host.request("read", target="room").target, "room")
         self.assertEqual(self.host.publish("read"), 2)
 
@@ -68,22 +66,19 @@ class AliasTests(unittest.TestCase):
             self.host.send("room", "log")
         self.assertEqual(self.peer.aliases, ("room", "室内"))
 
-    def test_collisions_reject_the_whole_registration(self):
+    def test_names_and_aliases_can_be_shared_across_members(self):
+        other = Receiver(host=self.host, name="room", aliases=["device", "main"])
+        self.peer.add_alias("main")
+        self.assertEqual(self.host.send("room", "read"), 2)
+        self.assertEqual(self.host.send("device", "read"), 2)
+        self.assertEqual(self.host.send("main", "read"), 2)
         with self.assertRaises(ValueError):
-            Receiver(host=self.host, name="free", aliases=["also-free", "room"])
-        with self.assertRaises(ValueError):
-            Receiver(host=self.host, name="room")
-        with self.assertRaises(ValueError):
-            Receiver(host=self.host, name="free", aliases=["device"])
-        with self.assertRaises(ValueError):
-            Receiver(host=self.host, name="free", aliases=["free"])
-        with self.assertRaises(ValueError):
-            self.peer.add_alias("main")
+            Receiver(host=self.host, name="free", aliases=["room", "free"])
         with self.assertRaises(ValueError):
             self.peer.add_alias("device")
+        other.close()
+        self.assertEqual(self.host.send("room", "read"), 1)
         self.assertEqual(self.host.publish("read"), 1)
-        Receiver(host=self.host, name="free", aliases=["also-free"])
-        self.assertEqual(self.host.send("also-free", "read"), 1)
 
     def test_alias_transfer_and_reuse_after_close(self):
         other = Receiver(host=self.host, name="second")

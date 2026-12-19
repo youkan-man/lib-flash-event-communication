@@ -117,10 +117,10 @@ class ConfigurationTests(unittest.TestCase):
         self.peer.name = "sensor"
         self.peer.aliases = ["room"]
         self.peer.connect(self.host)
-        for name in ("", "app", "control", "room"):
+        for name in ("", " ", "room"):
             with self.assertRaises(ValueError):
                 self.peer.name = name
-        for aliases in (["free", "app"], ["control"], ["sensor"], ["  "]):
+        for aliases in (["free", "sensor"], ["sensor"], ["  "]):
             with self.assertRaises(ValueError):
                 self.peer.aliases = aliases
         with self.assertRaises(TypeError):
@@ -130,23 +130,22 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(self.host.request("read", target="room"), 23.5)
         Communicator(host=self.host, name="free")
 
-    def test_conflict_during_move_is_atomic_and_can_be_retried(self):
+    def test_move_joins_shared_address_and_unregisters_from_old_group(self):
         self.peer.connect(self.host)
         self.peer.name = "meter"
         self.peer.aliases = ["room", "common"]
         with Communicator(aliases=["common"]) as other:
-            with self.assertRaises(ValueError):
-                self.peer.connect(other)
-            self.assertIs(self.peer.host, self.host)
-            self.assertEqual(self.host.request("read", target="room"), 23.5)
-            self.assertEqual(other.publish("read"), 0)
-            other.aliases = ["meter"]
-            with self.assertRaises(ValueError):
-                self.peer.host = other
-            other.aliases = []
+            existing = Sensor()
+            existing.value = 8
+            existing.aliases = ["common", "meter"]
+            existing.connect(other)
             self.peer.connect(other)
-            self.assertEqual(other.request("read", target="room"), 23.5)
             self.assertEqual(self.host.publish("read"), 0)
+            self.assertEqual(other.request_all("read", target="common"), [8, 23.5])
+            self.assertEqual(other.request_all("read", target="meter"), [8, 23.5])
+            self.peer.connect(self.host)
+            self.assertEqual(other.request_all("read", target="common"), [8])
+            self.assertEqual(self.host.request_all("read", target="common"), [23.5])
 
     def test_active_host_cannot_abandon_its_group(self):
         self.peer.connect(self.host)
