@@ -34,7 +34,8 @@ class ConfigurationTests(unittest.TestCase):
 
     def test_no_communication_settings_required(self):
         self.assertIsNone(self.peer.host)
-        self.assertEqual(self.host.publish("read"), 0)
+        self.assertEqual(self.host.publish("read"), 1)
+        self.assertEqual(self.host.request("read"), 23.5)
         self.peer.connect(self.host)
         self.assertIs(self.peer.host, self.host)
         self.assertEqual(self.host.request("read"), 23.5)

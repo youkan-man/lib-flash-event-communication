@@ -6,25 +6,31 @@ Python のオブジェクト同士が、相手のクラスやインスタンス�
 python -m pip install "git+https://github.com/youkan-man/lib-flash-event-communication.git"
 ```
 
-## 作成してから接続する
+## オブジェクトを作るだけで通信する
 
-まず引数なしでオブジェクトを作り、通信を始めるときに `connect(host)` を呼びます。名前やエイリアスを決めていなくても、同じホスト内でトピックを指定して問い合わせできます。
+`Communicator` を継承したオブジェクトは、作成すると同じプロセスの既定グループに参加します。専用のホストも `connect()` も不要です。次の例では表示器がセンサーに現在の温度を問い合わせます。
 
 ```python
 from flash_event_communication import Communicator, on
 
 
 class Sensor(Communicator):
-    @on("temperature.read")
-    def read(self, message):
+    @on("temperature.read", unpack=True)
+    def read(self) -> float:
         return 23.5
 
 
+class Display(Communicator):
+    def temperature(self) -> float:
+        return self.request("temperature.read")
+
+
 sensor = Sensor()
-with Communicator() as host:
-    sensor.connect(host)
-    assert host.request("temperature.read") == 23.5
+display = Display()
+assert display.temperature() == 23.5
 ```
+
+既定グループは参加者を弱参照で管理します。受信を続ける間は、上の `sensor` のようにインスタンスを変数などに保持してください。`close()` を呼ぶか `with` を抜けると、そのオブジェクトだけが通信を終了します。
 
 ## 1つの宛先で複数の相手に送る
 
@@ -40,20 +46,17 @@ class Sensor(Communicator):
         return str(self.name)
 
 
-with Communicator() as host:
-    left = Sensor()
-    right = Sensor()
+with Sensor() as left, Sensor() as right, Communicator() as panel:
     left.name = "left"
     right.name = "right"
     for sensor in (left, right):
         sensor.add_alias("room")
-        sensor.connect(host)
 
-    assert host.send("room", "read") == 2
-    assert host.request("read", target="room") == "left"
-    assert host.request_all("read", target="room") == ["left", "right"]
-    assert host.request_all("read", target="right") == ["right"]
-    assert host.request_all("read", target="missing") == []
+    assert panel.send("room", "read") == 2
+    assert panel.request("read", target="room") == "left"
+    assert panel.request_all("read", target="room") == ["left", "right"]
+    assert panel.request_all("read", target="right") == ["right"]
+    assert panel.request_all("read", target="missing") == []
 ```
 
 `send` は全員に配信します。`request` は最初に一致したハンドラーだけを呼び出します。`request_all` は一致したハンドラーを順に呼び出し、戻り値を1件ずつリストに格納します。非同期版はそれぞれ `asend`、`arequest`、`arequest_all` です。
@@ -78,11 +81,9 @@ class ScaledSensor(Sensor):
         return channel * 10
 
 
-with Communicator() as host:
-    sensor = ScaledSensor()
-    sensor.connect(host)
-    assert host.request("read", 3) == 30
-    assert host.request(b"\x01", 3) == 30
+with ScaledSensor() as sensor, Communicator() as panel:
+    assert panel.request("read", 3) == 30
+    assert panel.request(b"\x01", 3) == 30
 ```
 
 - 配信時に呼ばれるのは子のメソッドだけです。親の処理も利用する場合は、子のメソッド内で `super().read(channel)` を呼びます。
@@ -117,16 +118,14 @@ class Lamp(Communicator):
         return self.brightness
 
 
-with Panel() as panel:
-    lamp = Lamp()
+with Panel() as panel, Lamp() as lamp:
     lamp.name = "desk"
-    lamp.connect(panel)
 
     panel.send("desk", "lamp.set", 70, 15, limit=80)
     assert panel.request("lamp.get", target="desk") == 80
 ```
 
-- 継承クラスを作らず `panel = Communicator[Commands]()` と書いても同じ補完が使えます。接続先で同じ型を指定する必要はありません。
+- 継承クラスを作らず `panel = Communicator[Commands]()` と書いても同じ補完が使えます。受信側で同じ型を指定する必要はありません。
 - `send` と `asend` は第2引数、`publish`、`apublish`、`request`、`arequest`、`request_all`、`arequest_all` は第1引数が補完対象です。
 - `Literal` は送信するメッセージ名の静的な型指定です。受信するトピックは別に登録できます。引数の型や個数は受信メソッドの呼び出し時に決まります。型指定を省略した `Communicator()` でも従来どおり使えます。
 
@@ -148,11 +147,9 @@ class Meter(Communicator):
         return channel * 10
 
 
-with Communicator[Commands]() as client:
-    meter = Meter()
+with Meter() as meter, Communicator[Commands]() as client:
     meter.name = b"\x00\xff"
     meter.aliases = ["meter", b"\x10"]
-    meter.connect(client)
 
     assert client.request(b"\x01", 3, target=b"\x00\xff") == 30
     assert client.request(b"\x01", 3, target=b"\x10") == 30
@@ -182,10 +179,8 @@ class Recorder(Communicator):
         assert message.target == "desk"
 
 
-with Communicator() as panel:
-    recorder = Recorder()
+with Recorder() as recorder, Communicator() as panel:
     recorder.name = "desk"
-    recorder.connect(panel)
     panel.send("desk", "lamp.set", 70, 15, limit=80)
 ```
 
@@ -211,11 +206,8 @@ class Lamp(Communicator):
         return self.power
 
 
-lamp = Lamp()
-lamp.name = "lamp-01"
-
-with Communicator() as controller:
-    lamp.connect(controller)
+with Lamp() as lamp, Communicator() as controller:
+    lamp.name = "lamp-01"
     lamp.aliases = ["desk", "机の照明"]
 
     controller.send("desk", "power.set", True)
@@ -227,16 +219,16 @@ with Communicator() as controller:
     assert lamp.aliases == ("机の照明", "worklight")
 ```
 
-- `name` は省略すると自動生成されます。`name` と `aliases` は接続前でも接続後でも変更できます。ホスト自身にも設定できます。
+- `name` は省略すると自動生成されます。`name` と `aliases` はいつでも変更できます。
 - `lamp.aliases = [...]` は別名の一覧を置き換えます。1件ずつ変更するには `add_alias` と `remove_alias` を使います。正式名を変えると旧名は解放されます。
-- 同じホスト内で他の参加者と正式名や別名を共有できます。自分の正式名を自分の別名にも指定すると `ValueError` になります。同じ参加者に同じ別名を複数回指定しても登録は1回です。
+- 同じグループ内で他の参加者と正式名や別名を共有できます。自分の正式名を自分の別名にも指定すると `ValueError` になります。同じ参加者に同じ別名を複数回指定しても登録は1回です。
 - `remove_alias` で外した別名や `close()` で離脱した参加者の宛先は、別の参加者に割り当てられます。別名の数は一斉通知の配信数や問い合わせの候補数に影響しません。
 - `asend`、`arequest`、`arequest_all` でも同じ宛先が使えます。
-- 作成時に設定が決まっていれば、従来どおり `Lamp(host=controller, name="lamp-01", aliases=["desk"])` と書くこともできます。各引数は個別に省略できます。
+- 作成時に設定が決まっていれば、従来どおり `Lamp(name="lamp-01", aliases=["desk"])` と書くこともできます。各引数は個別に省略できます。
 
 ## 温度を通知し、必要なときに現在値を問い合わせる
 
-`Communicator` を継承し、受信するメソッドに `@on` を付けます。`host` を省略したオブジェクトがホストになります。この例では表示器がホストを兼ねます。
+`Communicator` を継承し、受信するメソッドに `@on` を付けます。この例ではセンサーの測定値を表示器と記録係が受信します。
 
 ```python
 from flash_event_communication import Communicator, Message, on
@@ -262,22 +254,17 @@ class Display(Communicator):
         print(f"{message.sender}  {message.payload} °C")
 
 
-sensor = Sensor()
-logger = Communicator()
-history = []
-logger.subscribe("temperature.changed", lambda m: history.append(m.payload))
-
-with Display() as panel:
+with Sensor() as sensor, Display() as panel, Communicator() as logger:
     sensor.name = "room"
-    sensor.connect(panel)
-    logger.connect(panel)
+    history = []
+    logger.subscribe("temperature.changed", lambda m: history.append(m.payload))
 
     sensor.measure(23.5)  # 表示器と記録係の両方に通知
     assert history == [23.5]
     assert panel.request("temperature.read") == 23.5
 ```
 
-センサーは表示器や記録係を保持しません。記録係を外してもセンサーのコードはそのまま使えます。通信だけを担当するホストが必要なら `host = Communicator()` で作成します。
+センサーは表示器や記録係を保持しません。記録係を外してもセンサーのコードはそのまま使えます。
 
 ## 送信先の選び方
 
@@ -308,12 +295,8 @@ class Worker(Communicator):
         self.send(message.sender, "job.done", message.payload * 2)
 
 
-worker = Worker()
-client = Communicator()
-with Communicator() as host:
-    worker.connect(host)
+with Worker() as worker, Communicator() as client:
     worker.name = "worker"
-    client.connect(host)
     results = []
     with client.subscribe("job.done", lambda m: results.append(m.payload)):
         client.send("worker", "job.start", 21)
@@ -337,30 +320,48 @@ class Counter(Communicator):
 
 
 async def main():
-    counter = Counter()
-    with Communicator() as app:
-        counter.connect(app)
+    with Counter() as counter, Communicator() as app:
         assert await app.arequest("queue.size") == 3
 
 
 asyncio.run(main())
 ```
 
-## 接続先の変更と終了
+## 通信範囲を分けたい場合
+
+同じプロセス内で宛先やトピックが重なるときは、既存のオブジェクトをホストにしてグループを分けられます。たとえば `sensor.connect(panel)` を呼ぶと、既定グループにいた `sensor` と `panel` の2つだけが独立します。ほかのオブジェクトには、このグループのメッセージは届きません。
+
+```python
+from flash_event_communication import Communicator, on
+
+
+class Sensor(Communicator):
+    @on("read", unpack=True)
+    def read(self) -> float:
+        return 23.5
+
+
+with Sensor() as sensor, Communicator() as panel, Communicator() as monitor:
+    assert monitor.request("read") == 23.5
+    sensor.connect(panel)
+    assert panel.request("read") == 23.5
+    assert monitor.request_all("read") == []
+
+    sensor.connect()
+    assert monitor.request("read") == 23.5
+```
 
 | 操作 | 結果 |
 | --- | --- |
-| `sensor.connect(host)` または `sensor.host = host` | ホストのグループに参加。同じグループへの再接続では購読は増えません。 |
-| `sensor.connect(other_host)` | 接続先を変更。正式名、別名、受信メソッド、実行時の購読を引き継ぎます。 |
-| `sensor.disconnect()` または `sensor.host = None` | グループを離れて単独で動作。後で再接続できます。 |
-| `sensor.close()` | 購読と接続を終了。再接続はできません。 |
+| `sensor.connect(panel)` または `sensor.host = panel` | `panel` のグループに参加します。`panel` が既定グループにいる場合は、`panel` をホストにしてグループを作ります。 |
+| `sensor.connect()` | 既定グループに戻ります。 |
+| `sensor.disconnect()` または `sensor.host = None` | グループを離れて単独で動作します。後で再接続できます。 |
+| `sensor.close()` | 購読と通信を終了します。終了後は再接続できません。 |
 
-接続先で既に使われている宛先を持つ参加者も、その宛先に加わります。他の参加者を抱えるホストを別グループへ移す場合は、先に参加者を移動または切断してください。
-
-- 通信範囲は同じプロセスの同じホスト内です。`connect()` に参加者を渡すと、その参加者と同じグループに入ります。`obj.host` はグループのホストを返し、自分自身がホストのときは `None` を返します。
-- 独自の `__init__` がある場合は `super().__init__()` を呼びます。ホストや宛先をコンストラクターで受け取る必要はありません。
-- `handle = obj.subscribe(topic, handler)` は接続前から使えます。接続先や正式名を変えた後も `handle.unsubscribe()` または `with` の終了で、その購読だけを解除できます。
-- ホストは参加者を保持します。ホストの `close()` または `with` の終了で、その時点で接続中の全員の購読と接続を終了します。終了後の通信には `ClosedError` が発生します。
+- 作成時に通信範囲を限定する場合は `Sensor(host=panel)` と書けます。独自の `__init__` では `super().__init__()` に必要な引数だけを渡します。
+- グループを移っても正式名、別名、受信メソッド、実行時の購読は引き継がれます。`handle = obj.subscribe(topic, handler)` で登録した購読は、移動後も `handle.unsubscribe()` で解除できます。
+- `obj.host` は明示的に指定したグループのホストを返します。既定グループの参加者とホスト自身では `None` になります。
+- 明示的に作ったグループではホストが参加者を保持します。ホストが `close()` を呼ぶか `with` を抜けると、接続中の全員が通信を終了します。ホストを移動する場合は、先にほかの参加者を移動または切断してください。
 
 ## 配信中の動作
 

@@ -5,16 +5,17 @@ from collections.abc import Callable, Iterable
 from typing import Any, Generic, Literal, Self, TypeVar, overload
 from uuid import uuid4
 
-from ._bus import Subscription, _Bus, locked_bus
+from ._bus import Subscription, _Bus, default_bus, locked_bus
 from ._message import (
     ClosedError,
     Handler,
+    Listener,
     Message,
     Name,
     NoHandlerError,
-    bind_handler,
     check_label,
     is_async_handler,
+    listener_for,
     listeners,
 )
 
@@ -90,7 +91,7 @@ async def _anotify(
 
 
 class Communicator(Generic[_Topic]):
-    """Use Communicator[Literal[...]] to type the topics sent by this participant."""
+    """Participate in the shared default group unless an explicit host is given."""
 
     def __init__(
         self,
@@ -106,19 +107,20 @@ class Communicator(Generic[_Topic]):
         check_label(name, "name")
         self._name = name
         self._aliases = _alias_names(aliases)
-        self._flash_handlers: dict[Name, dict[object, Handler]] = {}
+        self._flash_handlers: dict[Name, dict[object, Listener]] = {}
         for topic, handler in listeners(self):
             self._flash_handlers.setdefault(topic, {})[object()] = handler
         self._bus: _Bus | None = None
         if host is None:
-            _Bus(self).attach(self)
+            with default_bus.lock:
+                default_bus.attach(self)
         else:
             with locked_bus(host) as bus:
-                bus.attach(self)
+                bus.attach(self, via=host)
 
     @property
     def host(self) -> Communicator[Any] | None:
-        """The group's host, or None when this instance hosts its own group."""
+        """The explicit host, or None for default peers and group owners."""
         with locked_bus(self) as bus:
             return None if bus.host is self else bus.host
 
@@ -129,15 +131,15 @@ class Communicator(Generic[_Topic]):
         else:
             self.connect(host)
 
-    def connect(self, host: Communicator[Any]) -> None:
-        """Join the given participant's group, keeping addresses and subscriptions."""
-        if not isinstance(host, Communicator):
+    def connect(self, host: Communicator[Any] | None = None) -> None:
+        """Join a private group, or return to the shared default when called alone."""
+        if host is not None and not isinstance(host, Communicator):
             raise TypeError("host must be a Communicator")
         _Bus.move(self, host)
 
     def disconnect(self) -> None:
         """Return to a standalone group, ready to connect again."""
-        _Bus.move(self, None)
+        _Bus.move(self, None, isolate=True)
 
     @property
     def name(self) -> Name:
@@ -203,7 +205,7 @@ class Communicator(Generic[_Topic]):
         check_label(topic, "topic")
         if not callable(handler):
             raise TypeError("handler must be callable")
-        bound = bind_handler(handler, unpack)
+        bound = listener_for(self, handler, unpack)
         with locked_bus(self) as bus:
             return bus.subscribe(self, topic, bound)
 

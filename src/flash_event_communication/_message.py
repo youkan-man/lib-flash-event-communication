@@ -2,8 +2,8 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from inspect import iscoroutinefunction, isfunction
-from types import FunctionType, MappingProxyType
+from inspect import iscoroutinefunction, isfunction, ismethod
+from types import FunctionType, MappingProxyType, MethodType
 from typing import Any, Generic, TypeAlias, TypeVar, cast
 
 Name: TypeAlias = str | bytes
@@ -75,7 +75,7 @@ def is_async_handler(handler: Callable[..., Any]) -> bool:
 
 
 def bind_handler(handler: Callable[..., Any], unpack: bool) -> Handler:
-    """Adapt once at registration, without guessing a callable's signature."""
+    """Adapt a callback according to its explicit argument mode."""
     if not unpack:
         return handler
 
@@ -92,7 +92,19 @@ def bind_handler(handler: Callable[..., Any], unpack: bool) -> Handler:
     return invoke
 
 
-def listeners(instance: object) -> Iterator[tuple[Name, Handler]]:
+Listener = Callable[[object], Handler]
+
+
+def listener_for(owner: object, handler: Callable[..., Any], unpack: bool) -> Listener:
+    """Bind methods to their owner only for the duration of a delivery snapshot."""
+    if ismethod(handler) and handler.__self__ is owner:
+        function = handler.__func__
+        return lambda member: bind_handler(MethodType(function, member), unpack)
+    callback = bind_handler(handler, unpack)
+    return lambda _: callback
+
+
+def listeners(instance: object) -> Iterator[tuple[Name, Listener]]:
     # Resolve the implementation and the nearest explicit @on declarations
     # separately. Read class dictionaries so properties are never evaluated.
     bindings: dict[str, tuple[FunctionType, dict[Name, bool]]] = {}
@@ -110,4 +122,4 @@ def listeners(instance: object) -> Iterator[tuple[Name, Handler]]:
     for method, topics in bindings.values():
         bound = method.__get__(instance, type(instance))
         for topic, unpack in topics.items():
-            yield topic, bind_handler(bound, unpack)
+            yield topic, listener_for(instance, bound, unpack)

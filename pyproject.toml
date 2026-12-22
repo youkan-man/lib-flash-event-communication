@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lib-flash-event-communication"
-version = "0.7.0"
-description = "Host-scoped messaging for loosely coupled Python objects"
+version = "0.8.0"
+description = "Messaging for loosely coupled Python objects with optional private groups"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = []
